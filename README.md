@@ -12,6 +12,7 @@ Phù hợp cho các workspace/project dạng thư mục chứa đồng thời nh
 - Thao tác đầy đủ theo từng kho:
   - Stage, Unstage từng tệp hoặc tất cả, Hoàn tác (Discard) có xác nhận nội tuyến.
   - Commit (hỗ trợ `Ctrl+Enter`, tự lưu nháp nội dung commit theo kho, chế độ Amend), Commit & Push, Pull, Push (tự động đặt upstream khi chưa có), Fetch, Sync.
+  - Gợi ý nội dung commit bằng AI ngay trong khung nhập commit: cho phép cấu hình chọn Agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), chọn hoặc nhập Model tùy ý, chọn ngôn ngữ (Tiếng Việt / English), phong cách (Conventional Commits / Ngắn gọn / Chi tiết) và hướng dẫn bổ sung.
   - Xem Diff trực tiếp trong panel (hiển thị số dòng cũ/mới, tô màu dòng thêm/xóa) và mở tệp trực tiếp trong Orca Editor.
   - Quản lý nhánh (chuyển nhánh cục bộ/remote, tạo nhánh mới, xóa nhánh), quản lý Stash (lưu, Pop, Apply, xóa), xem lịch sử commit và chi tiết thay đổi của từng commit.
 - Chuyển đổi chế độ Danh sách phẳng và Cây thư mục, bộ lọc theo nền tảng (GitLab / GitHub / Khác), lọc kho có thay đổi và tìm kiếm nhanh theo tên kho, nhánh hoặc tệp.

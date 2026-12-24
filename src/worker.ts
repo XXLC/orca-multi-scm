@@ -1,6 +1,11 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  detectAvailableAgents,
+  generateCommitMessage,
+  validateModelName
+} from './commit-ai.ts'
+import {
   applyStash,
   commitChanges,
   createBranch,
@@ -11,6 +16,7 @@ import {
   dropStash,
   fetchRepo,
   getCommitDetail,
+  getCommitDiffContext,
   getFileDiff,
   getRepoSnapshot,
   GitCommandError,
@@ -33,6 +39,10 @@ import {
 } from './git.ts'
 import type {
   ActionFeedback,
+  CommitAgentId,
+  CommitAiConfig,
+  CommitLanguage,
+  CommitStyle,
   RepoSnapshot,
   ScmSettings,
   ScmUiState,
@@ -43,13 +53,28 @@ import type {
 const STORAGE_PINNED_PREFIX = 'pinnedRepos:'
 const STORAGE_UI_STATE = 'uiState'
 
+const VALID_AGENTS = new Set<CommitAgentId>([
+  'auto',
+  'claude',
+  'codex',
+  'agy',
+  'codewhale',
+  'gemini',
+  'opencode'
+])
+
 const DEFAULT_SETTINGS: ScmSettings = {
   scanDepth: 3,
   ignoredDirs:
     'node_modules,.git,.venv,venv,dist,build,out,target,vendor,__pycache__,.next,.nuxt,.orca,backup',
   autoRefreshSeconds: 0,
   showCleanRepos: true,
-  defaultViewMode: 'list'
+  defaultViewMode: 'list',
+  commitAgent: 'auto',
+  commitModel: '',
+  commitLanguage: 'vi',
+  commitStyle: 'conventional',
+  commitExtraPrompt: ''
 }
 
 let refreshTimer: ReturnType<typeof setInterval> | null = null
@@ -65,6 +90,11 @@ function clearRefreshTimer(): void {
 async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
   try {
     const raw = await orca.settings.get()
+    const rawAgent = typeof raw.commitAgent === 'string' ? (raw.commitAgent as CommitAgentId) : 'auto'
+    const commitAgent: CommitAgentId = VALID_AGENTS.has(rawAgent) ? rawAgent : 'auto'
+    const commitLanguage: CommitLanguage = raw.commitLanguage === 'en' ? 'en' : 'vi'
+    const commitStyle: CommitStyle =
+      raw.commitStyle === 'concise' || raw.commitStyle === 'detailed' ? raw.commitStyle : 'conventional'
     return {
       scanDepth: typeof raw.scanDepth === 'number' ? Math.max(0, Math.min(6, raw.scanDepth)) : DEFAULT_SETTINGS.scanDepth,
       ignoredDirs: typeof raw.ignoredDirs === 'string' ? raw.ignoredDirs : DEFAULT_SETTINGS.ignoredDirs,
@@ -73,10 +103,25 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
           ? Math.max(0, Math.min(300, raw.autoRefreshSeconds))
           : DEFAULT_SETTINGS.autoRefreshSeconds,
       showCleanRepos: typeof raw.showCleanRepos === 'boolean' ? raw.showCleanRepos : DEFAULT_SETTINGS.showCleanRepos,
-      defaultViewMode: raw.defaultViewMode === 'tree' ? 'tree' : 'list'
+      defaultViewMode: raw.defaultViewMode === 'tree' ? 'tree' : 'list',
+      commitAgent,
+      commitModel: typeof raw.commitModel === 'string' ? raw.commitModel : '',
+      commitLanguage,
+      commitStyle,
+      commitExtraPrompt: typeof raw.commitExtraPrompt === 'string' ? raw.commitExtraPrompt : ''
     }
   } catch {
     return { ...DEFAULT_SETTINGS }
+  }
+}
+
+function extractAiConfig(settings: ScmSettings): CommitAiConfig {
+  return {
+    agent: settings.commitAgent,
+    model: settings.commitModel,
+    language: settings.commitLanguage,
+    style: settings.commitStyle,
+    extraPrompt: settings.commitExtraPrompt
   }
 }
 
@@ -277,18 +322,23 @@ async function readUiState(orca: OrcaWorkerApi): Promise<ScmUiState> {
         if (typeof v === 'string') drafts[k] = v
       }
     }
-    return {
-      collapsedRepos,
-      drafts,
-      viewMode: obj.viewMode === 'tree' ? 'tree' : obj.viewMode === 'list' ? 'list' : undefined,
-      onlyChanged: typeof obj.onlyChanged === 'boolean' ? obj.onlyChanged : undefined,
-      providerFilter:
-        typeof obj.providerFilter === 'string'
-          ? (obj.providerFilter as ScmUiState['providerFilter'])
-          : undefined
+    const out: ScmUiState = { collapsedRepos, drafts }
+    if (obj.viewMode === 'tree' || obj.viewMode === 'list') {
+      out.viewMode = obj.viewMode
     }
+    if (typeof obj.onlyChanged === 'boolean') {
+      out.onlyChanged = obj.onlyChanged
+    }
+    if (typeof obj.providerFilter === 'string') {
+      out.providerFilter = obj.providerFilter as ScmUiState['providerFilter']
+    }
+    return out
   }
   return { collapsedRepos: {}, drafts: {} }
+}
+
+function toStrictJson<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
 }
 
 function configureAutoRefresh(orca: OrcaWorkerApi, seconds: number): void {
@@ -365,11 +415,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     return `Đã fetch thành công ${fetched} kho Git.`
   })
 
-  orca.panels.handle('scm.getWorkspaceState', async (input) => {
+  const handle: OrcaWorkerApi['panels']['handle'] = ((name: string, fn: (input: unknown, ctx: unknown) => unknown) => {
+    return (orca.panels.handle as (n: string, h: (i: unknown, c: unknown) => Promise<unknown>) => unknown)(
+      name,
+      async (input, ctx) => {
+        const result = await fn(input, ctx)
+        return toStrictJson(result)
+      }
+    )
+  }) as OrcaWorkerApi['panels']['handle']
+
+  handle('scm.getWorkspaceState', async (input) => {
     return scanWorkspaceState(orca, { forceRescan: Boolean(input?.forceRescan) })
   })
 
-  orca.panels.handle('scm.refreshRepo', async ({ repoPath }) => {
+  handle('scm.refreshRepo', async ({ repoPath }) => {
     const { workspace } = await resolveActiveWorkspace(orca)
     const pinnedPaths = await readPinnedRepos(orca, workspace.path)
     const pinned = pinnedPaths.some((p) => pathKey(p) === pathKey(repoPath))
@@ -377,7 +437,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return snapshot
   })
 
-  orca.panels.handle('scm.pinRepo', async ({ repoPath }) => {
+  handle('scm.pinRepo', async ({ repoPath }) => {
     const resolved = await resolveRepoRoot(repoPath)
     const { workspace } = await resolveActiveWorkspace(orca)
     const existing = await readPinnedRepos(orca, workspace.path)
@@ -389,7 +449,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return state
   })
 
-  orca.panels.handle('scm.unpinRepo', async ({ repoPath }) => {
+  handle('scm.unpinRepo', async ({ repoPath }) => {
     const { workspace } = await resolveActiveWorkspace(orca)
     const existing = await readPinnedRepos(orca, workspace.path)
     const targetKey = pathKey(repoPath)
@@ -400,32 +460,32 @@ export default function activate(orca: OrcaWorkerApi): void {
     return state
   })
 
-  orca.panels.handle('scm.stage', async ({ repoPath, paths }) => {
+  handle('scm.stage', async ({ repoPath, paths }) => {
     await stageFiles(repoPath, paths)
     return buildSingleRepoResult(orca, repoPath, `Đã stage ${paths.length} tệp.`)
   })
 
-  orca.panels.handle('scm.unstage', async ({ repoPath, paths }) => {
+  handle('scm.unstage', async ({ repoPath, paths }) => {
     await unstageFiles(repoPath, paths)
     return buildSingleRepoResult(orca, repoPath, `Đã bỏ stage ${paths.length} tệp.`)
   })
 
-  orca.panels.handle('scm.stageAll', async ({ repoPath }) => {
+  handle('scm.stageAll', async ({ repoPath }) => {
     await stageAll(repoPath)
     return buildSingleRepoResult(orca, repoPath, 'Đã stage tất cả thay đổi.')
   })
 
-  orca.panels.handle('scm.unstageAll', async ({ repoPath }) => {
+  handle('scm.unstageAll', async ({ repoPath }) => {
     await unstageAll(repoPath)
     return buildSingleRepoResult(orca, repoPath, 'Đã bỏ stage tất cả tệp.')
   })
 
-  orca.panels.handle('scm.discard', async ({ repoPath, entries }) => {
+  handle('scm.discard', async ({ repoPath, entries }) => {
     await discardFiles(repoPath, entries)
     return buildSingleRepoResult(orca, repoPath, `Đã hoàn tác ${entries.length} tệp.`)
   })
 
-  orca.panels.handle('scm.commit', async ({ repoPath, message, amend, pushAfter }) => {
+  handle('scm.commit', async ({ repoPath, message, amend, pushAfter }) => {
     await commitChanges(repoPath, message, { amend })
     let text = amend ? 'Đã sửa commit gần nhất.' : 'Đã tạo commit mới.'
     if (pushAfter) {
@@ -436,29 +496,29 @@ export default function activate(orca: OrcaWorkerApi): void {
     return buildSingleRepoResult(orca, repoPath, text)
   })
 
-  orca.panels.handle('scm.pull', async ({ repoPath, rebase }) => {
+  handle('scm.pull', async ({ repoPath, rebase }) => {
     const out = await pullRepo(repoPath, Boolean(rebase))
     return buildSingleRepoResult(orca, repoPath, out)
   })
 
-  orca.panels.handle('scm.push', async ({ repoPath, setUpstream }) => {
+  handle('scm.push', async ({ repoPath, setUpstream }) => {
     const out = await pushRepo(repoPath, Boolean(setUpstream))
     return buildSingleRepoResult(orca, repoPath, out)
   })
 
-  orca.panels.handle('scm.fetch', async ({ repoPath }) => {
+  handle('scm.fetch', async ({ repoPath }) => {
     const out = await fetchRepo(repoPath)
     return buildSingleRepoResult(orca, repoPath, out)
   })
 
-  orca.panels.handle('scm.sync', async ({ repoPath }) => {
+  handle('scm.sync', async ({ repoPath }) => {
     await pullRepo(repoPath, false)
     const snap = await getRepoSnapshot(repoPath, null, false)
     await pushRepo(repoPath, !snap.upstream)
     return buildSingleRepoResult(orca, repoPath, 'Đã đồng bộ (Pull và Push) thành công.')
   })
 
-  orca.panels.handle('scm.fetchAll', async () => {
+  handle('scm.fetchAll', async () => {
     const current = await scanWorkspaceState(orca, { forceRescan: false })
     const failed: string[] = []
     let fetched = 0
@@ -474,11 +534,11 @@ export default function activate(orca: OrcaWorkerApi): void {
     return { fetched, failed, state }
   })
 
-  orca.panels.handle('scm.diff', async ({ repoPath, filePath, staged, untracked }) => {
+  handle('scm.diff', async ({ repoPath, filePath, staged, untracked }) => {
     return getFileDiff(repoPath, filePath, { staged, untracked })
   })
 
-  orca.panels.handle('scm.openFile', async ({ repoPath, filePath }) => {
+  handle('scm.openFile', async ({ repoPath, filePath }) => {
     if (!orca.host.has('editor.open')) {
       return { opened: false, message: 'Phiên bản Orca này chưa hỗ trợ mở tệp trực tiếp.' }
     }
@@ -514,62 +574,116 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  orca.panels.handle('scm.branches.list', async ({ repoPath }) => {
+  handle('scm.branches.list', async ({ repoPath }) => {
     const branches = await listBranches(repoPath)
     return { branches }
   })
 
-  orca.panels.handle('scm.branches.switch', async ({ repoPath, name, isRemote }) => {
+  handle('scm.branches.switch', async ({ repoPath, name, isRemote }) => {
     const msg = await switchBranch(repoPath, name, Boolean(isRemote))
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.branches.create', async ({ repoPath, name, startPoint }) => {
+  handle('scm.branches.create', async ({ repoPath, name, startPoint }) => {
     const msg = await createBranch(repoPath, name, startPoint)
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.branches.delete', async ({ repoPath, name, force }) => {
+  handle('scm.branches.delete', async ({ repoPath, name, force }) => {
     const msg = await deleteBranch(repoPath, name, Boolean(force))
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.stashes.list', async ({ repoPath }) => {
+  handle('scm.stashes.list', async ({ repoPath }) => {
     const stashes = await listStashes(repoPath)
     return { stashes }
   })
 
-  orca.panels.handle('scm.stashes.create', async ({ repoPath, message, includeUntracked }) => {
+  handle('scm.stashes.create', async ({ repoPath, message, includeUntracked }) => {
     const msg = await createStash(repoPath, message, includeUntracked ?? true)
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.stashes.apply', async ({ repoPath, ref, pop }) => {
+  handle('scm.stashes.apply', async ({ repoPath, ref, pop }) => {
     const msg = await applyStash(repoPath, ref, pop)
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.stashes.drop', async ({ repoPath, ref }) => {
+  handle('scm.stashes.drop', async ({ repoPath, ref }) => {
     const msg = await dropStash(repoPath, ref)
     return buildSingleRepoResult(orca, repoPath, msg)
   })
 
-  orca.panels.handle('scm.commits.list', async ({ repoPath, limit }) => {
+  handle('scm.commits.list', async ({ repoPath, limit }) => {
     const commits = await listCommits(repoPath, limit ?? 30)
     return { commits }
   })
 
-  orca.panels.handle('scm.commits.detail', async ({ repoPath, hash }) => {
+  handle('scm.commits.detail', async ({ repoPath, hash }) => {
     return getCommitDetail(repoPath, hash)
   })
 
-  orca.panels.handle('scm.uiState.get', async () => {
+  handle('scm.uiState.get', async () => {
     return readUiState(orca)
   })
 
-  orca.panels.handle('scm.uiState.save', async (nextState) => {
+  handle('scm.uiState.save', async (nextState) => {
     await orca.storage.set(STORAGE_UI_STATE, nextState)
     return { ok: true }
+  })
+
+  handle('scm.ai.info', async (input) => {
+    const [settings, agents] = await Promise.all([
+      readSettings(orca),
+      detectAvailableAgents({ refreshModels: Boolean(input?.refreshModels) })
+    ])
+    return {
+      config: extractAiConfig(settings),
+      agents
+    }
+  })
+
+  handle('scm.ai.saveConfig', async (input) => {
+    if (input.agent !== undefined && VALID_AGENTS.has(input.agent)) {
+      await orca.settings.set('commitAgent', input.agent)
+    }
+    if (input.model !== undefined) {
+      const validated = validateModelName(input.model)
+      await orca.settings.set('commitModel', validated)
+    }
+    if (input.language === 'vi' || input.language === 'en') {
+      await orca.settings.set('commitLanguage', input.language)
+    }
+    if (input.style === 'conventional' || input.style === 'concise' || input.style === 'detailed') {
+      await orca.settings.set('commitStyle', input.style)
+    }
+    if (input.extraPrompt !== undefined) {
+      await orca.settings.set('commitExtraPrompt', String(input.extraPrompt).slice(0, 1000))
+    }
+    const [settings, agents] = await Promise.all([readSettings(orca), detectAvailableAgents()])
+    return {
+      config: extractAiConfig(settings),
+      agents
+    }
+  })
+
+  handle('scm.ai.suggestCommit', async (input) => {
+    const settings = await readSettings(orca)
+    const agent = input.agent && VALID_AGENTS.has(input.agent) ? input.agent : settings.commitAgent
+    const model = input.model !== undefined ? input.model : settings.commitModel
+    const language = input.language ?? settings.commitLanguage
+    const style = input.style ?? settings.commitStyle
+
+    const context = await getCommitDiffContext(input.repoPath)
+    return generateCommitMessage({
+      agent,
+      model,
+      context,
+      language,
+      style,
+      extraPrompt: settings.commitExtraPrompt,
+      cwd: input.repoPath
+    })
   })
 
   // Ensure GitCommandError stays recognized as a clean worker error.

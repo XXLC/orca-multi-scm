@@ -19,6 +19,8 @@ const state = {
   searchQuery: '',
   loading: true,
   busyRepos: new Set(),
+  suggestingRepos: new Set(),
+  aiInfo: null,
   activeTabs: new Map(), // repoId -> 'changes' | 'branches' | 'stashes' | 'commits'
   amendByRepo: new Map(), // repoId -> boolean
   tabData: new Map(), // repoId -> { branches?, stashes?, commits?, loading? }
@@ -34,6 +36,7 @@ const el = {
   btnFetchAll: document.getElementById('btn-fetch-all'),
   btnViewMode: document.getElementById('btn-view-mode'),
   btnOnlyChanged: document.getElementById('btn-only-changed'),
+  btnAiConfig: document.getElementById('btn-ai-config'),
   btnPinRepo: document.getElementById('btn-pin-repo'),
   searchInput: document.getElementById('search-input'),
   providerTabs: document.getElementById('provider-tabs'),
@@ -49,6 +52,18 @@ const el = {
   pinError: document.getElementById('pin-error'),
   pinCancel: document.getElementById('pin-cancel'),
   pinSubmit: document.getElementById('pin-submit'),
+  aiModal: document.getElementById('ai-modal'),
+  aiModalClose: document.getElementById('ai-modal-close'),
+  aiAgentSelect: document.getElementById('ai-agent-select'),
+  aiModelPreset: document.getElementById('ai-model-preset'),
+  aiModelInput: document.getElementById('ai-model-input'),
+  aiLangSelect: document.getElementById('ai-lang-select'),
+  aiStyleSelect: document.getElementById('ai-style-select'),
+  aiExtraInput: document.getElementById('ai-extra-input'),
+  aiError: document.getElementById('ai-error'),
+  aiRefreshModels: document.getElementById('ai-refresh-models'),
+  aiCancel: document.getElementById('ai-cancel'),
+  aiSave: document.getElementById('ai-save'),
   diffOverlay: document.getElementById('diff-overlay'),
   diffTitle: document.getElementById('diff-title'),
   diffSubtitle: document.getElementById('diff-subtitle'),
@@ -493,11 +508,27 @@ function renderChangesTab(repo) {
   }
 
   const commitBox = makeEl('div', 'commit-box')
+  const isSuggesting = state.suggestingRepos.has(repo.id)
+  const aiSummary = getActiveAiSummary()
+
+  const aiRow = makeEl('div', 'commit-ai-row')
+  const aiLeft = makeEl('div', 'commit-ai-left')
+  const suggestBtn = makeEl('button', 'btn btn-ghost btn-xs')
+  suggestBtn.type = 'button'
+  suggestBtn.disabled = isBusy || isSuggesting || repo.totalChanges === 0
+  suggestBtn.title = `Gợi ý nội dung commit bằng AI (${aiSummary})`
+  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? 'Đang gợi ý...' : 'Gợi ý AI'}</span>`
+  suggestBtn.addEventListener('click', () => void suggestCommitForRepo(repo))
+
+  const aiSettingsBtn = makeIconBtn('settings', `Cấu hình Agent và Model (${aiSummary})`, () => openAiModal())
+  aiLeft.append(suggestBtn, aiSettingsBtn)
+  aiRow.append(aiLeft, makeEl('span', 'ai-badge-text mono', aiSummary))
+
   const textarea = document.createElement('textarea')
   textarea.className = 'commit-input'
   textarea.placeholder = `Nội dung commit cho ${repo.name} (Ctrl+Enter để commit)...`
   textarea.value = state.uiState.drafts[repo.id] || ''
-  textarea.disabled = isBusy
+  textarea.disabled = isBusy || isSuggesting
   textarea.addEventListener('input', () => {
     state.uiState.drafts[repo.id] = textarea.value
     scheduleSaveUiState()
@@ -560,7 +591,7 @@ function renderChangesTab(repo) {
 
   btnGroup.append(commitBtn, commitPushBtn)
   footer.append(amendLabel, btnGroup)
-  commitBox.append(textarea, footer)
+  commitBox.append(aiRow, textarea, footer)
   panel.appendChild(commitBox)
 
   if (repo.totalChanges === 0) {
@@ -1080,13 +1111,186 @@ async function submitPinRepo() {
   }
 }
 
+function getActiveAiSummary() {
+  const cfg = state.aiInfo?.config
+  const wsSettings = state.workspaceState?.settings
+  const agent = cfg?.agent || wsSettings?.commitAgent || 'auto'
+  const model = cfg?.model ?? wsSettings?.commitModel ?? ''
+  return model ? `${agent} / ${model}` : `${agent} / mặc định`
+}
+
+async function loadAiInfo(refreshModels = false) {
+  try {
+    state.aiInfo = await orca.plugin.request('scm.ai.info', { refreshModels }, { timeoutMs: 15000 })
+  } catch {
+    // Keep existing aiInfo if unavailable
+  }
+}
+
+function populateAiModelPresets(agentId, currentModel) {
+  el.aiModelPreset.innerHTML = ''
+  const defaultOpt = document.createElement('option')
+  defaultOpt.value = ''
+  defaultOpt.textContent = 'Mặc định của agent'
+  el.aiModelPreset.appendChild(defaultOpt)
+
+  const agents = state.aiInfo?.agents || []
+  const targetAgent =
+    agentId === 'auto'
+      ? agents.find((a) => a.available) || agents[0]
+      : agents.find((a) => a.id === agentId)
+
+  const models = targetAgent?.suggestedModels || []
+  let matched = currentModel === ''
+  for (const m of models) {
+    const opt = document.createElement('option')
+    opt.value = m.id
+    opt.textContent = m.label === m.id ? m.id : `${m.label} (${m.id})`
+    if (m.id === currentModel) matched = true
+    el.aiModelPreset.appendChild(opt)
+  }
+
+  const customOpt = document.createElement('option')
+  customOpt.value = '__custom__'
+  customOpt.textContent = 'Tự nhập tên model bên dưới...'
+  el.aiModelPreset.appendChild(customOpt)
+
+  el.aiModelPreset.value = matched ? currentModel : '__custom__'
+}
+
+function populateAiModalFields() {
+  const info = state.aiInfo
+  const cfg = info?.config || {
+    agent: state.workspaceState?.settings?.commitAgent || 'auto',
+    model: state.workspaceState?.settings?.commitModel || '',
+    language: state.workspaceState?.settings?.commitLanguage || 'vi',
+    style: state.workspaceState?.settings?.commitStyle || 'conventional',
+    extraPrompt: state.workspaceState?.settings?.commitExtraPrompt || ''
+  }
+
+  el.aiAgentSelect.innerHTML = ''
+  const autoOpt = document.createElement('option')
+  autoOpt.value = 'auto'
+  autoOpt.textContent = 'Tự động chọn agent sẵn có trên máy'
+  el.aiAgentSelect.appendChild(autoOpt)
+
+  for (const a of info?.agents || []) {
+    const opt = document.createElement('option')
+    opt.value = a.id
+    opt.textContent = `${a.label} - ${a.available ? 'Sẵn sàng' : 'Chưa cài'}`
+    el.aiAgentSelect.appendChild(opt)
+  }
+
+  el.aiAgentSelect.value = cfg.agent
+  el.aiModelInput.value = cfg.model || ''
+  populateAiModelPresets(cfg.agent, cfg.model || '')
+  el.aiLangSelect.value = cfg.language || 'vi'
+  el.aiStyleSelect.value = cfg.style || 'conventional'
+  el.aiExtraInput.value = cfg.extraPrompt || ''
+}
+
+async function openAiModal() {
+  el.aiError.classList.add('hidden')
+  el.aiModal.classList.remove('hidden')
+  if (!state.aiInfo) {
+    await loadAiInfo(false)
+  }
+  populateAiModalFields()
+}
+
+function closeAiModal() {
+  el.aiModal.classList.add('hidden')
+}
+
+async function saveAiConfig() {
+  el.aiSave.disabled = true
+  el.aiError.classList.add('hidden')
+  try {
+    state.aiInfo = await orca.plugin.request('scm.ai.saveConfig', {
+      agent: el.aiAgentSelect.value,
+      model: el.aiModelInput.value.trim(),
+      language: el.aiLangSelect.value,
+      style: el.aiStyleSelect.value,
+      extraPrompt: el.aiExtraInput.value
+    })
+    if (state.workspaceState?.settings && state.aiInfo?.config) {
+      state.workspaceState.settings.commitAgent = state.aiInfo.config.agent
+      state.workspaceState.settings.commitModel = state.aiInfo.config.model
+      state.workspaceState.settings.commitLanguage = state.aiInfo.config.language
+      state.workspaceState.settings.commitStyle = state.aiInfo.config.style
+      state.workspaceState.settings.commitExtraPrompt = state.aiInfo.config.extraPrompt
+    }
+    closeAiModal()
+    showToast(`Đã lưu cấu hình AI: ${getActiveAiSummary()}`, 'success')
+    render()
+  } catch (err) {
+    el.aiError.textContent = err?.message || String(err)
+    el.aiError.classList.remove('hidden')
+  } finally {
+    el.aiSave.disabled = false
+  }
+}
+
+async function suggestCommitForRepo(repo) {
+  if (state.suggestingRepos.has(repo.id)) return
+  state.suggestingRepos.add(repo.id)
+  render()
+  showToast(`${repo.name}: Đang tạo gợi ý commit bằng ${getActiveAiSummary()}...`, 'info', 0)
+  try {
+    const res = await orca.plugin.request(
+      'scm.ai.suggestCommit',
+      { repoPath: repo.path },
+      { timeoutMs: 110000 }
+    )
+    state.uiState.drafts[repo.id] = res.message
+    scheduleSaveUiState()
+    const scopeText = res.scope === 'staged' ? 'tệp đã stage' : 'tệp thay đổi'
+    showToast(
+      `${repo.name}: Đã gợi ý commit bằng ${res.agentUsed} (${res.modelUsed}) từ ${res.fileCount} ${scopeText}.`,
+      'success',
+      4500
+    )
+  } catch (err) {
+    showToast(`${repo.name}: ${err?.message || err}`, 'error', 6500)
+  } finally {
+    state.suggestingRepos.delete(repo.id)
+    render()
+  }
+}
+
 function initStaticControls() {
   el.btnRefresh.innerHTML = createSvgIcon('refresh')
   el.btnFetchAll.innerHTML = createSvgIcon('fetch')
   el.btnViewMode.innerHTML = createSvgIcon('list')
   el.btnOnlyChanged.innerHTML = createSvgIcon('filter')
+  el.btnAiConfig.innerHTML = createSvgIcon('sparkle')
   el.btnPinRepo.innerHTML = createSvgIcon('pin')
   el.pinModalClose.innerHTML = createSvgIcon('close')
+  el.aiModalClose.innerHTML = createSvgIcon('close')
+
+  el.btnAiConfig.addEventListener('click', () => void openAiModal())
+  el.aiModalClose.addEventListener('click', closeAiModal)
+  el.aiCancel.addEventListener('click', closeAiModal)
+  el.aiSave.addEventListener('click', () => void saveAiConfig())
+  el.aiRefreshModels.addEventListener('click', async () => {
+    el.aiRefreshModels.disabled = true
+    await loadAiInfo(true)
+    populateAiModalFields()
+    el.aiRefreshModels.disabled = false
+  })
+  el.aiAgentSelect.addEventListener('change', () => {
+    populateAiModelPresets(el.aiAgentSelect.value, el.aiModelInput.value.trim())
+  })
+  el.aiModelPreset.addEventListener('change', () => {
+    if (el.aiModelPreset.value !== '__custom__') {
+      el.aiModelInput.value = el.aiModelPreset.value
+    } else {
+      el.aiModelInput.focus()
+    }
+  })
+  el.aiModelInput.addEventListener('input', () => {
+    populateAiModelPresets(el.aiAgentSelect.value, el.aiModelInput.value.trim())
+  })
 
   el.btnRefresh.addEventListener('click', () => void loadWorkspaceState(true))
   el.btnFetchAll.addEventListener('click', async () => {
@@ -1149,6 +1353,7 @@ function initStaticControls() {
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
       if (!el.diffOverlay.classList.contains('hidden')) closeDiffOverlay()
+      else if (!el.aiModal.classList.contains('hidden')) closeAiModal()
       else if (!el.pinModal.classList.contains('hidden')) closePinModal()
       else if (!el.confirmBar.classList.contains('hidden')) hideConfirm()
     }
@@ -1166,6 +1371,8 @@ async function bootstrap() {
   } catch {
     // Use default UI state if storage is not ready yet.
   }
+
+  void loadAiInfo(false).then(() => render())
 
   orca.plugin.on('scm.stateUpdated', (nextState) => {
     state.workspaceState = nextState

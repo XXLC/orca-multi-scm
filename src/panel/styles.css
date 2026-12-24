@@ -121,6 +121,7 @@ body {
 
 .search-input,
 .text-input,
+.select-input,
 .commit-input {
   width: 100%;
   background: var(--orca-background);
@@ -135,6 +136,7 @@ body {
 
 .search-input:focus,
 .text-input:focus,
+.select-input:focus,
 .commit-input:focus {
   border-color: var(--orca-ring, var(--orca-primary));
 }
@@ -555,7 +557,49 @@ body {
 
 .commit-buttons {
   display: flex;
+  align-items: center;
   gap: 4px;
+  flex-wrap: wrap;
+}
+
+.commit-ai-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.commit-ai-left {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ai-badge-text {
+  font-size: 10.5px;
+  color: var(--orca-muted-foreground);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.field-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.field-row-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
 }
 
 .section-block {

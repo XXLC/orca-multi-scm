@@ -398,7 +398,7 @@ export function parsePorcelainV2(stdout: string): ParsedStatus {
       if (x && x !== '.') {
         result.staged.push({
           path: filePath,
-          origPath: origPath || undefined,
+          ...(origPath ? { origPath } : {}),
           status: mapStatusChar(x),
           section: 'staged',
           xy
@@ -407,7 +407,7 @@ export function parsePorcelainV2(stdout: string): ParsedStatus {
       if (y && y !== '.') {
         result.unstaged.push({
           path: filePath,
-          origPath: origPath || undefined,
+          ...(origPath ? { origPath } : {}),
           status: mapStatusChar(y),
           section: 'unstaged',
           xy
@@ -941,7 +941,7 @@ export async function listBranches(repoPath: string): Promise<BranchInfo[]> {
     const [refname, shortName, headMark, upstream, track, commitHash, commitSubject, commitDate] = parts
     if (shortName.endsWith('/HEAD')) continue
     const isRemote = refname.startsWith('refs/remotes/')
-    const remoteName = isRemote ? shortName.split('/')[0] : undefined
+    const remoteName = isRemote ? (shortName.split('/')[0] || null) : null
     let ahead = 0
     let behind = 0
     const aheadMatch = /ahead (\d+)/.exec(track)
@@ -951,7 +951,7 @@ export async function listBranches(repoPath: string): Promise<BranchInfo[]> {
 
     branches.push({
       name: shortName,
-      shortName: isRemote ? shortName.slice((remoteName?.length ?? 0) + 1) : shortName,
+      shortName: isRemote && remoteName ? shortName.slice(remoteName.length + 1) : shortName,
       isCurrent: headMark.trim() === '*',
       isRemote,
       remoteName,
@@ -969,7 +969,7 @@ export async function listBranches(repoPath: string): Promise<BranchInfo[]> {
     if (a.isRemote !== b.isRemote) return a.isRemote ? 1 : -1
     return 0
   })
-  return branches
+  return branches.slice(0, 500)
 }
 
 export async function switchBranch(repoPath: string, name: string, isRemote = false): Promise<string> {
@@ -1111,5 +1111,121 @@ export async function getCommitDetail(repoPath: string, hash: string): Promise<C
     diffLines: parsedPatch.lines,
     truncated: parsedPatch.truncated,
     webUrl: buildCommitWebUrl(primary, fullHash?.trim() || hash)
+  }
+}
+
+const LOCKFILE_NAMES = new Set([
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  'cargo.lock',
+  'go.sum',
+  'poetry.lock',
+  'composer.lock',
+  'gemfile.lock'
+])
+
+export type CommitDiffContext = {
+  repoName: string
+  branch: string
+  scope: 'staged' | 'working'
+  fileCount: number
+  recentCommits: string[]
+  fileSummary: string
+  diffText: string
+}
+
+export async function getCommitDiffContext(
+  repoPath: string,
+  maxDiffChars = 14_000
+): Promise<CommitDiffContext> {
+  const normalized = normalizeFsPath(repoPath)
+  const repoName = path.basename(normalized) || normalized
+  const statusRes = await runGit(normalized, ['status', '--porcelain=v2', '--branch', '-uall', '-z'])
+  const parsed = parsePorcelainV2(statusRes.stdout)
+
+  const hasStaged = parsed.staged.length > 0
+  const scope: 'staged' | 'working' = hasStaged ? 'staged' : 'working'
+  const activeFiles = hasStaged
+    ? parsed.staged
+    : [...parsed.conflicts, ...parsed.unstaged, ...parsed.untracked]
+
+  if (activeFiles.length === 0) {
+    throw new GitCommandError('Kho Git này chưa có thay đổi nào để gợi ý nội dung commit.')
+  }
+
+  const recentRes = await runGit(normalized, ['log', '-n', '5', '--format=%s'], { allowFailure: true })
+  const recentCommits = recentRes.stdout
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+
+  const fileSummaryLines = activeFiles.slice(0, 60).map((f) => {
+    const renamePart = f.origPath ? ` (đổi tên từ ${f.origPath})` : ''
+    return `- [${f.status}] ${f.path}${renamePart}`
+  })
+  if (activeFiles.length > 60) {
+    fileSummaryLines.push(`- ... và ${activeFiles.length - 60} tệp khác`)
+  }
+
+  const diffTargets = activeFiles
+    .filter((f) => f.section !== 'untracked')
+    .filter((f) => !LOCKFILE_NAMES.has(path.basename(f.path).toLowerCase()))
+    .slice(0, 40)
+    .map((f) => f.path)
+
+  let diffText = ''
+  if (diffTargets.length > 0) {
+    const diffArgs = ['diff', '--unified=2', '--no-color']
+    if (hasStaged) diffArgs.push('--cached')
+    diffArgs.push('--', ...diffTargets)
+    const diffRes = await runGit(normalized, diffArgs, { allowFailure: true })
+    diffText = diffRes.stdout
+  }
+
+  // Include short preview of untracked text files when using working-tree scope
+  if (!hasStaged && parsed.untracked.length > 0 && diffText.length < maxDiffChars) {
+    const snippets: string[] = []
+    for (const f of parsed.untracked.slice(0, 6)) {
+      if (LOCKFILE_NAMES.has(path.basename(f.path).toLowerCase())) continue
+      const absFile = path.resolve(normalized, f.path)
+      try {
+        const buf = await fs.readFile(absFile)
+        const sample = buf.subarray(0, 2048)
+        let isBinary = false
+        for (let i = 0; i < sample.length; i++) {
+          if (sample[i] === 0) {
+            isBinary = true
+            break
+          }
+        }
+        if (isBinary) {
+          snippets.push(`+++ ${f.path} (tệp nhị phân mới)`)
+        } else {
+          snippets.push(`+++ ${f.path} (tệp mới)\n${sample.toString('utf8')}`)
+        }
+      } catch {
+        // Ignore unreadable untracked files
+      }
+    }
+    if (snippets.length > 0) {
+      diffText = `${diffText}\n${snippets.join('\n\n')}`.trim()
+    }
+  }
+
+  if (diffText.length > maxDiffChars) {
+    diffText = `${diffText.slice(0, maxDiffChars)}\n... (đã rút gọn diff do quá dài)`
+  }
+
+  return {
+    repoName,
+    branch: parsed.branch,
+    scope,
+    fileCount: activeFiles.length,
+    recentCommits,
+    fileSummary: fileSummaryLines.join('\n'),
+    diffText: diffText || '(Không có nội dung diff văn bản; chỉ có thay đổi tệp nhị phân hoặc tên tệp.)'
   }
 }

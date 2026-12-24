@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "multi-scm",
   "name": "Multi SCM",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Quản lý mã nguồn đa kho Git (GitLab, GitHub, Git) theo phong cách Source Control của VS Code ngay trong một project trên Orca.",
   "license": "MIT",
   "author": {
@@ -109,6 +109,81 @@
           "Danh sách phẳng",
           "Cây thư mục"
         ]
+      },
+      {
+        "key": "commitAgent",
+        "title": "Agent gợi ý nội dung commit",
+        "description": "Chọn CLI agent dùng để sinh nội dung commit từ thay đổi hiện tại.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "claude",
+          "codex",
+          "agy",
+          "codewhale",
+          "gemini",
+          "opencode"
+        ],
+        "enumLabels": [
+          "Tự động chọn agent sẵn có",
+          "Claude Code (claude)",
+          "Codex (codex)",
+          "Antigravity (agy)",
+          "CodeWhale / DeepSeek (codewhale)",
+          "Gemini CLI (gemini)",
+          "OpenCode (opencode)"
+        ]
+      },
+      {
+        "key": "commitModel",
+        "title": "Model gợi ý nội dung commit",
+        "description": "Tên model truyền cho agent (để trống để dùng model mặc định của agent).",
+        "type": "string",
+        "default": "",
+        "placeholder": "Ví dụ: sonnet, gpt-5.4-mini, deepseek-flash, gemini-4-neon-low"
+      },
+      {
+        "key": "commitLanguage",
+        "title": "Ngôn ngữ nội dung commit",
+        "description": "Ngôn ngữ cho nội dung commit được AI gợi ý.",
+        "type": "string",
+        "default": "vi",
+        "enum": [
+          "vi",
+          "en"
+        ],
+        "enumLabels": [
+          "Tiếng Việt có dấu",
+          "English"
+        ]
+      },
+      {
+        "key": "commitStyle",
+        "title": "Phong cách nội dung commit",
+        "description": "Định dạng thông điệp commit mà AI tạo ra.",
+        "type": "string",
+        "default": "conventional",
+        "enum": [
+          "conventional",
+          "concise",
+          "detailed"
+        ],
+        "enumLabels": [
+          "Conventional Commits (feat/fix/refactor...)",
+          "Ngắn gọn một dòng",
+          "Chi tiết (tiêu đề và gạch đầu dòng)"
+        ]
+      },
+      {
+        "key": "commitExtraPrompt",
+        "title": "Hướng dẫn bổ sung cho AI viết commit",
+        "description": "Quy ước hoặc yêu cầu bổ sung gửi kèm khi sinh nội dung commit (không bắt buộc).",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "maxLength": 1000,
+        "placeholder": "Ví dụ: Luôn viết ngắn gọn dưới 72 ký tự ở dòng đầu tiên."
       }
     ]
   },

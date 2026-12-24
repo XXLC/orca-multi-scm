@@ -19,6 +19,7 @@
             <button id="btn-fetch-all" class="icon-btn" title="Fetch tất cả kho Git" aria-label="Fetch tất cả"></button>
             <button id="btn-view-mode" class="icon-btn" title="Chuyển chế độ Danh sách / Cây thư mục" aria-label="Đổi kiểu hiển thị"></button>
             <button id="btn-only-changed" class="icon-btn" title="Chỉ hiện kho có thay đổi" aria-label="Lọc kho có thay đổi"></button>
+            <button id="btn-ai-config" class="icon-btn" title="Cấu hình AI gợi ý commit (Agent và Model)" aria-label="Cấu hình AI"></button>
             <button id="btn-pin-repo" class="icon-btn" title="Ghim thêm kho Git thủ công" aria-label="Ghim kho Git"></button>
           </div>
         </div>
@@ -73,6 +74,66 @@
           <div class="dialog-footer">
             <button id="pin-cancel" class="btn btn-ghost btn-sm">Hủy</button>
             <button id="pin-submit" class="btn btn-primary btn-sm">Thêm kho</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="ai-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+        <div class="dialog">
+          <div class="dialog-header">
+            <h2 id="ai-modal-title" class="dialog-title">Cấu hình AI gợi ý commit</h2>
+            <button id="ai-modal-close" class="icon-btn" title="Đóng" aria-label="Đóng"></button>
+          </div>
+          <div class="dialog-body">
+            <div class="field-group">
+              <label class="field-label" for="ai-agent-select">Agent thực thi</label>
+              <select id="ai-agent-select" class="select-input"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ai-model-preset">Chọn nhanh Model</label>
+              <select id="ai-model-preset" class="select-input"></select>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ai-model-input">Tên Model (để trống để dùng mặc định của agent)</label>
+              <input
+                id="ai-model-input"
+                class="text-input mono"
+                type="text"
+                placeholder="Ví dụ: sonnet, gpt-5.4-mini, deepseek-flash, gemini-4-neon-low"
+              />
+            </div>
+            <div class="field-row-2">
+              <div class="field-group">
+                <label class="field-label" for="ai-lang-select">Ngôn ngữ</label>
+                <select id="ai-lang-select" class="select-input">
+                  <option value="vi">Tiếng Việt có dấu</option>
+                  <option value="en">English</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label class="field-label" for="ai-style-select">Phong cách</label>
+                <select id="ai-style-select" class="select-input">
+                  <option value="conventional">Conventional Commits</option>
+                  <option value="concise">Ngắn gọn 1 dòng</option>
+                  <option value="detailed">Chi tiết nhiều dòng</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="ai-extra-input">Hướng dẫn bổ sung (không bắt buộc)</label>
+              <textarea
+                id="ai-extra-input"
+                class="commit-input"
+                rows="2"
+                placeholder="Ví dụ: Viết tiêu đề tối đa 72 ký tự, nêu rõ lý do sửa lỗi..."
+              ></textarea>
+            </div>
+            <p id="ai-error" class="field-error hidden"></p>
+          </div>
+          <div class="dialog-footer">
+            <button id="ai-refresh-models" class="btn btn-ghost btn-sm">Tải lại danh sách</button>
+            <button id="ai-cancel" class="btn btn-ghost btn-sm">Hủy</button>
+            <button id="ai-save" class="btn btn-primary btn-sm">Lưu cấu hình</button>
           </div>
         </div>
       </div>

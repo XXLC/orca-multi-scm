@@ -42,6 +42,26 @@ afterEach(async () => {
   }
 })
 
+function assertStrictJson(value: unknown, trail = 'root'): void {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return
+  if (typeof value === 'number') {
+    assert.ok(Number.isFinite(value), `Non-finite number at ${trail}`)
+    return
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, idx) => assertStrictJson(item, `${trail}[${idx}]`))
+    return
+  }
+  if (typeof value === 'object') {
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      assert.notEqual(v, undefined, `Undefined value at ${trail}.${k}`)
+      assertStrictJson(v, `${trail}.${k}`)
+    }
+    return
+  }
+  assert.fail(`Non-JSON value (${typeof value}) at ${trail}`)
+}
+
 test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, ghim kho ngoài và cập nhật status bar', async () => {
   const { root, repoGitLab, externalRepo } = await createMultiRepoWorkspace()
 
@@ -75,6 +95,7 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   const worker = await mountWorker(main, { host })
 
   const state = await worker.request('scm.getWorkspaceState', { forceRescan: true })
+  assertStrictJson(state, 'state')
   assert.equal(state.repos.length, 2)
   assert.equal(state.totalChanges, 2)
   assert.ok(state.repos.some((r) => r.name === 'app-gitlab' && r.primaryProvider === 'gitlab'))
@@ -123,6 +144,7 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   // Tạo nhánh và chuyển nhánh
   await worker.request('scm.branches.create', { repoPath: repoGitLab, name: 'feat/test-branch' })
   const { branches } = await worker.request('scm.branches.list', { repoPath: repoGitLab })
+  assertStrictJson({ branches }, 'branches')
   assert.ok(branches.some((b) => b.name === 'feat/test-branch' && b.isCurrent))
   await worker.request('scm.branches.switch', { repoPath: repoGitLab, name: 'main' })
 
@@ -135,8 +157,25 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
     providerFilter: 'gitlab'
   })
   const uiState = await worker.request('scm.uiState.get')
+  assertStrictJson(uiState, 'uiState')
   assert.equal(uiState.viewMode, 'tree')
   assert.equal(uiState.drafts.test, 'nháp commit')
+
+  // Đọc và lưu cấu hình AI gợi ý commit (agent và model)
+  const savedAi = await worker.request('scm.ai.saveConfig', {
+    agent: 'codex',
+    model: 'gpt-5.4-mini',
+    language: 'vi',
+    style: 'conventional',
+    extraPrompt: 'Viết ngắn gọn'
+  })
+  assertStrictJson(savedAi, 'savedAi')
+  assert.equal(savedAi.config.agent, 'codex')
+  assert.equal(savedAi.config.model, 'gpt-5.4-mini')
+  assert.equal(savedAi.config.language, 'vi')
+  assert.equal(savedAi.config.style, 'conventional')
+  assert.ok(savedAi.agents.some((a) => a.id === 'claude'))
+  assert.ok(savedAi.agents.some((a) => a.id === 'codex'))
 
   // Ghim kho ngoài vào workspace
   const afterPin = await worker.request('scm.pinRepo', { repoPath: externalRepo })

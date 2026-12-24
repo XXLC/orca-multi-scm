@@ -56,12 +56,51 @@ export type WorkspaceInfo = {
   hostId: string | null
 }
 
+export type CommitAgentId = 'auto' | 'claude' | 'codex' | 'agy' | 'codewhale' | 'gemini' | 'opencode'
+
+export type CommitLanguage = 'vi' | 'en'
+
+export type CommitStyle = 'conventional' | 'concise' | 'detailed'
+
+export type CommitAiConfig = {
+  agent: CommitAgentId
+  model: string
+  language: CommitLanguage
+  style: CommitStyle
+  extraPrompt: string
+}
+
+export type AgentOption = {
+  id: Exclude<CommitAgentId, 'auto'>
+  label: string
+  available: boolean
+  suggestedModels: { id: string; label: string }[]
+}
+
+export type CommitAiInfo = {
+  config: CommitAiConfig
+  agents: AgentOption[]
+}
+
+export type CommitSuggestionResult = {
+  message: string
+  agentUsed: string
+  modelUsed: string
+  scope: 'staged' | 'working'
+  fileCount: number
+}
+
 export type ScmSettings = {
   scanDepth: number
   ignoredDirs: string
   autoRefreshSeconds: number
   showCleanRepos: boolean
   defaultViewMode: 'list' | 'tree'
+  commitAgent: CommitAgentId
+  commitModel: string
+  commitLanguage: CommitLanguage
+  commitStyle: CommitStyle
+  commitExtraPrompt: string
 }
 
 export type ScmWorkspaceState = {
@@ -97,7 +136,7 @@ export type BranchInfo = {
   shortName: string
   isCurrent: boolean
   isRemote: boolean
-  remoteName?: string
+  remoteName: string | null
   upstream: string | null
   ahead: number
   behind: number
@@ -205,6 +244,18 @@ declare module 'orca' {
     'scm.commits.detail': { input: { repoPath: string; hash: string }; output: CommitDetail }
     'scm.uiState.get': { output: ScmUiState }
     'scm.uiState.save': { input: ScmUiState; output: { ok: true } }
+    'scm.ai.info': { input?: { refreshModels?: boolean }; output: CommitAiInfo }
+    'scm.ai.saveConfig': { input: Partial<CommitAiConfig>; output: CommitAiInfo }
+    'scm.ai.suggestCommit': {
+      input: {
+        repoPath: string
+        agent?: CommitAgentId
+        model?: string
+        language?: CommitLanguage
+        style?: CommitStyle
+      }
+      output: CommitSuggestionResult
+    }
   }
 
   interface PluginPanelEvents {
