@@ -1,0 +1,129 @@
+{
+  "manifestVersion": 2,
+  "id": "multi-scm",
+  "name": "Multi SCM",
+  "version": "1.0.0",
+  "description": "Quản lý mã nguồn đa kho Git (GitLab, GitHub, Git) theo phong cách Source Control của VS Code ngay trong một project trên Orca.",
+  "license": "MIT",
+  "author": {
+    "name": "XXLC",
+    "url": "https://github.com/XXLC"
+  },
+  "repository": "https://github.com/XXLC/orca-multi-scm",
+  "homepage": "https://github.com/XXLC/orca-multi-scm",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "multi-scm",
+        "title": "Multi SCM",
+        "icon": "branch",
+        "entry": "src/panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "multi-scm.refresh",
+        "title": "Multi SCM: Làm mới tất cả kho Git",
+        "when": "workspace"
+      },
+      {
+        "id": "multi-scm.fetchAll",
+        "title": "Multi SCM: Fetch tất cả kho Git",
+        "when": "workspace"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "multi-scm-status",
+        "text": "SCM",
+        "icon": "branch",
+        "tone": "neutral",
+        "tooltip": "Multi SCM: nhấp để làm mới trạng thái các kho Git",
+        "command": "multi-scm.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "scanDepth",
+        "title": "Độ sâu quét thư mục con",
+        "description": "Số cấp thư mục con tối đa khi tự động tìm kho Git trong workspace hiện tại.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 6
+      },
+      {
+        "key": "ignoredDirs",
+        "title": "Thư mục bỏ qua khi quét",
+        "description": "Danh sách tên thư mục bỏ qua (phân cách bằng dấu phẩy).",
+        "type": "string",
+        "default": "node_modules,.git,.venv,venv,dist,build,out,target,vendor,__pycache__,.next,.nuxt,.orca,backup"
+      },
+      {
+        "key": "autoRefreshSeconds",
+        "title": "Tự động làm mới (giây)",
+        "description": "Chu kỳ tự động cập nhật trạng thái Git theo giây (đặt 0 để tắt).",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 300
+      },
+      {
+        "key": "showCleanRepos",
+        "title": "Hiển thị kho không có thay đổi",
+        "description": "Hiển thị cả những kho Git đang sạch trong danh sách Multi SCM.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "defaultViewMode",
+        "title": "Chế độ hiển thị tệp mặc định",
+        "description": "Hiển thị danh sách tệp thay đổi theo dạng danh sách phẳng hoặc cây thư mục.",
+        "type": "string",
+        "default": "list",
+        "enum": [
+          "list",
+          "tree"
+        ],
+        "enumLabels": [
+          "Danh sách phẳng",
+          "Cây thư mục"
+        ]
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    }
+  ]
+}

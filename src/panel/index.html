@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="vi">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Multi SCM</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="workspace-meta">
+            <span class="workspace-title" id="workspace-title">Đang tải...</span>
+            <span class="pill pill-muted" id="workspace-summary">0 kho</span>
+          </div>
+          <div class="topbar-actions">
+            <button id="btn-refresh" class="icon-btn" title="Làm mới tất cả kho Git" aria-label="Làm mới"></button>
+            <button id="btn-fetch-all" class="icon-btn" title="Fetch tất cả kho Git" aria-label="Fetch tất cả"></button>
+            <button id="btn-view-mode" class="icon-btn" title="Chuyển chế độ Danh sách / Cây thư mục" aria-label="Đổi kiểu hiển thị"></button>
+            <button id="btn-only-changed" class="icon-btn" title="Chỉ hiện kho có thay đổi" aria-label="Lọc kho có thay đổi"></button>
+            <button id="btn-pin-repo" class="icon-btn" title="Ghim thêm kho Git thủ công" aria-label="Ghim kho Git"></button>
+          </div>
+        </div>
+        <div class="filter-row">
+          <input
+            id="search-input"
+            class="search-input"
+            type="search"
+            placeholder="Lọc theo tên kho, nhánh hoặc tệp..."
+            aria-label="Tìm kiếm kho hoặc tệp"
+          />
+        </div>
+        <div class="provider-tabs" id="provider-tabs" role="tablist" aria-label="Lọc theo nền tảng Git">
+          <button class="filter-chip active" data-provider="all">Tất cả</button>
+          <button class="filter-chip" data-provider="gitlab">GitLab</button>
+          <button class="filter-chip" data-provider="github">GitHub</button>
+          <button class="filter-chip" data-provider="git">Khác</button>
+        </div>
+      </header>
+
+      <div id="confirm-bar" class="confirm-bar hidden" role="alertdialog" aria-live="polite">
+        <span id="confirm-text" class="confirm-text"></span>
+        <div class="confirm-actions">
+          <button id="confirm-ok" class="btn btn-danger btn-xs">Xác nhận</button>
+          <button id="confirm-cancel" class="btn btn-ghost btn-xs">Hủy</button>
+        </div>
+      </div>
+
+      <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+      <main id="repo-list" class="repo-list"></main>
+
+      <div id="pin-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+        <div class="dialog">
+          <div class="dialog-header">
+            <h2 id="pin-modal-title" class="dialog-title">Ghim thêm kho Git</h2>
+            <button id="pin-modal-close" class="icon-btn" title="Đóng" aria-label="Đóng"></button>
+          </div>
+          <div class="dialog-body">
+            <label class="field-label" for="pin-path-input">Đường dẫn thư mục kho Git trên máy</label>
+            <input
+              id="pin-path-input"
+              class="text-input"
+              type="text"
+              placeholder="Ví dụ: C:\Projects\my-service hoặc /home/user/my-service"
+            />
+            <p class="field-hint">
+              Hỗ trợ kho GitLab, GitHub hoặc Git bất kỳ nằm ngoài thư mục quét mặc định.
+            </p>
+            <p id="pin-error" class="field-error hidden"></p>
+          </div>
+          <div class="dialog-footer">
+            <button id="pin-cancel" class="btn btn-ghost btn-sm">Hủy</button>
+            <button id="pin-submit" class="btn btn-primary btn-sm">Thêm kho</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="diff-overlay" class="overlay overlay-full hidden" role="dialog" aria-modal="true">
+        <div class="diff-shell">
+          <div class="diff-header">
+            <div class="diff-title-wrap">
+              <div id="diff-title" class="diff-title"></div>
+              <div id="diff-subtitle" class="diff-subtitle"></div>
+            </div>
+            <div class="diff-actions" id="diff-actions"></div>
+          </div>
+          <div id="diff-content" class="diff-content"></div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>

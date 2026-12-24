@@ -1,0 +1,156 @@
+import * as fs from 'node:fs/promises'
+import * as os from 'node:os'
+import * as path from 'node:path'
+import { afterEach, assert, mockHost, mountWorker, test } from 'orca/testing'
+import { runGit } from './git.ts'
+import * as main from './worker.ts'
+
+const tempDirs: string[] = []
+
+async function createMultiRepoWorkspace(): Promise<{ root: string; repoGitLab: string; repoGitHub: string; externalRepo: string }> {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-multi-scm-ws-'))
+  const externalRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-multi-scm-ext-'))
+  tempDirs.push(root, externalRepo)
+
+  const repoGitLab = path.join(root, 'app-gitlab')
+  const repoGitHub = path.join(root, 'lib-github')
+
+  for (const [dir, remote] of [
+    [repoGitLab, 'https://gitlab.com/team/app-gitlab.git'],
+    [repoGitHub, 'https://github.com/team/lib-github.git'],
+    [externalRepo, 'https://gitlab.example.com/team/ext-service.git']
+  ] as const) {
+    await fs.mkdir(dir, { recursive: true })
+    await runGit(dir, ['init', '-b', 'main'])
+    await runGit(dir, ['config', 'user.name', 'Test User'])
+    await runGit(dir, ['config', 'user.email', 'test@example.com'])
+    await runGit(dir, ['remote', 'add', 'origin', remote])
+  }
+
+  await fs.writeFile(path.join(repoGitLab, 'index.ts'), 'export const x = 1\n', 'utf8')
+  await fs.writeFile(path.join(repoGitHub, 'README.md'), '# Lib\n', 'utf8')
+
+  return { root, repoGitLab, repoGitHub, externalRepo }
+}
+
+afterEach(async () => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir) {
+      await fs.rm(dir, { recursive: true, force: true }).catch(() => undefined)
+    }
+  }
+})
+
+test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, ghim kho ngoài và cập nhật status bar', async () => {
+  const { root, repoGitLab, externalRepo } = await createMultiRepoWorkspace()
+
+  const host = mockHost({
+    capabilities: ['workspace:read', 'workspace:write', 'storage:own', 'settings:own'],
+    results: {
+      'workspace.readContext': {
+        workspaceId: 'ws-multi',
+        branch: '',
+        displayName: 'MultiProject',
+        terminals: []
+      },
+      'workspace.list': {
+        workspaces: [
+          {
+            id: 'ws-multi',
+            kind: 'folder',
+            name: 'MultiProject',
+            path: root,
+            branch: null,
+            hostId: 'local'
+          }
+        ],
+        truncated: false
+      },
+      'editor.open': { opened: true },
+      'statusBar.update': { ok: true }
+    }
+  })
+
+  const worker = await mountWorker(main, { host })
+
+  const state = await worker.request('scm.getWorkspaceState', { forceRescan: true })
+  assert.equal(state.repos.length, 2)
+  assert.equal(state.totalChanges, 2)
+  assert.ok(state.repos.some((r) => r.name === 'app-gitlab' && r.primaryProvider === 'gitlab'))
+  assert.ok(state.repos.some((r) => r.name === 'lib-github' && r.primaryProvider === 'github'))
+
+  // Mở tệp trong editor của Orca
+  const opened = await worker.request('scm.openFile', {
+    repoPath: repoGitLab,
+    filePath: 'index.ts'
+  })
+  assert.equal(opened.opened, true)
+  const editorCalls = worker.host.callsOf('editor.open')
+  assert.equal(editorCalls.length, 1)
+  assert.deepEqual(editorCalls[0], {
+    workspaceId: 'ws-multi',
+    path: 'app-gitlab/index.ts'
+  })
+
+  // Xem diff của tệp mới chưa theo dõi
+  const diffRes = await worker.request('scm.diff', {
+    repoPath: repoGitLab,
+    filePath: 'index.ts',
+    staged: false,
+    untracked: true
+  })
+  assert.equal(diffRes.binary, false)
+  assert.ok(diffRes.additions >= 1)
+
+  // Stage và commit
+  await worker.request('scm.stage', { repoPath: repoGitLab, paths: ['index.ts'] })
+  const committed = await worker.request('scm.commit', {
+    repoPath: repoGitLab,
+    message: 'Thêm tệp index.ts đầu tiên'
+  })
+  assert.equal(committed.ok, true)
+  assert.equal(committed.repo?.totalChanges, 0)
+
+  // Lịch sử commit và chi tiết commit
+  const { commits } = await worker.request('scm.commits.list', { repoPath: repoGitLab, limit: 10 })
+  assert.equal(commits.length, 1)
+  assert.equal(commits[0].subject, 'Thêm tệp index.ts đầu tiên')
+  const detail = await worker.request('scm.commits.detail', { repoPath: repoGitLab, hash: commits[0].hash })
+  assert.equal(detail.files.length, 1)
+  assert.equal(detail.files[0].path, 'index.ts')
+
+  // Tạo nhánh và chuyển nhánh
+  await worker.request('scm.branches.create', { repoPath: repoGitLab, name: 'feat/test-branch' })
+  const { branches } = await worker.request('scm.branches.list', { repoPath: repoGitLab })
+  assert.ok(branches.some((b) => b.name === 'feat/test-branch' && b.isCurrent))
+  await worker.request('scm.branches.switch', { repoPath: repoGitLab, name: 'main' })
+
+  // Lưu và đọc UI state
+  await worker.request('scm.uiState.save', {
+    collapsedRepos: {},
+    drafts: { test: 'nháp commit' },
+    viewMode: 'tree',
+    onlyChanged: true,
+    providerFilter: 'gitlab'
+  })
+  const uiState = await worker.request('scm.uiState.get')
+  assert.equal(uiState.viewMode, 'tree')
+  assert.equal(uiState.drafts.test, 'nháp commit')
+
+  // Ghim kho ngoài vào workspace
+  const afterPin = await worker.request('scm.pinRepo', { repoPath: externalRepo })
+  assert.equal(afterPin.repos.length, 3)
+  assert.ok(afterPin.repos.some((r) => r.pinned && r.primaryProvider === 'gitlab'))
+
+  // Bỏ ghim kho ngoài
+  const afterUnpin = await worker.request('scm.unpinRepo', { repoPath: externalRepo })
+  assert.equal(afterUnpin.repos.length, 2)
+
+  // Chạy command làm mới
+  const cmdOut = await worker.command('multi-scm.refresh')
+  assert.ok(typeof cmdOut === 'string' && cmdOut.includes('2 kho Git'))
+
+  assert.deepEqual(worker.refusals, [])
+  await worker.deactivate()
+})
