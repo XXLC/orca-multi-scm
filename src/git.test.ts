@@ -25,7 +25,7 @@ import {
   switchBranch,
   unstageFiles
 } from './git.ts'
-import { buildFileTree, filterRepos } from './panel/tree.js'
+import { buildFileTree, filterBranches, filterRepos } from './panel/tree.js'
 
 const tempDirs: string[] = []
 
@@ -249,4 +249,15 @@ test('buildFileTree gộp thư mục đơn và filterRepos lọc theo provider',
   })
   assert.equal(onlyChanged.length, 1)
   assert.equal(onlyChanged[0].name, 'backend')
+
+  const branches = [
+    { name: 'main', shortName: 'main', remoteName: null, commitHash: 'aaa1111', commitSubject: 'init' },
+    { name: 'origin/feature/dreport-maven', shortName: 'feature/dreport-maven', remoteName: 'origin', commitHash: 'bbb2222', commitSubject: 'cập nhật báo cáo' },
+    { name: 'fix/login', shortName: 'fix/login', remoteName: null, commitHash: 'ccc3333', commitSubject: 'sửa đăng nhập' }
+  ]
+  assert.equal(filterBranches(branches, '').length, 3)
+  assert.equal(filterBranches(branches, 'dreport').length, 1)
+  assert.equal(filterBranches(branches, 'đăng nhập').length, 1)
+  assert.equal(filterBranches(branches, 'origin').length, 1)
+  assert.equal(filterBranches(branches, 'khong-ton-tai').length, 0)
 })

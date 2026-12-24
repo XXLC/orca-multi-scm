@@ -1,6 +1,7 @@
 import {
   buildFileTree,
   createSvgIcon,
+  filterBranches,
   filterRepos,
   providerLabel,
   repoStateLabel,
@@ -23,7 +24,8 @@ const state = {
   aiInfo: null,
   activeTabs: new Map(), // repoId -> 'changes' | 'branches' | 'stashes' | 'commits'
   amendByRepo: new Map(), // repoId -> boolean
-  tabData: new Map(), // repoId -> { branches?, stashes?, commits?, loading? }
+  branchSearchByRepo: new Map(), // repoId -> string
+  tabData: new Map(), // repoId -> { branches?, stashes?, commits?, loadingTabs?, errorTabs? }
   confirmAction: null,
   toastTimer: null,
   saveUiTimer: null
@@ -190,24 +192,55 @@ async function loadWorkspaceState(forceRescan = false) {
 async function loadTabData(repo, tab, force = false) {
   if (tab === 'changes') return
   const existing = state.tabData.get(repo.id) || {}
-  if (!force && existing[tab] && !existing.loading) return
+  const loadingTabs = { ...(existing.loadingTabs || {}) }
+  const errorTabs = { ...(existing.errorTabs || {}) }
 
-  state.tabData.set(repo.id, { ...existing, loading: true })
+  if (!force && loadingTabs[tab]) return
+  if (!force && Object.prototype.hasOwnProperty.call(existing, tab)) {
+    render()
+    return
+  }
+
+  loadingTabs[tab] = true
+  delete errorTabs[tab]
+  state.tabData.set(repo.id, { ...existing, loadingTabs, errorTabs })
   render()
+
   try {
     if (tab === 'branches') {
       const res = await orca.plugin.request('scm.branches.list', { repoPath: repo.path })
-      state.tabData.set(repo.id, { ...state.tabData.get(repo.id), branches: res.branches, loading: false })
+      const cur = state.tabData.get(repo.id) || {}
+      state.tabData.set(repo.id, {
+        ...cur,
+        branches: Array.isArray(res?.branches) ? res.branches : [],
+        loadingTabs: { ...(cur.loadingTabs || {}), branches: false }
+      })
     } else if (tab === 'stashes') {
       const res = await orca.plugin.request('scm.stashes.list', { repoPath: repo.path })
-      state.tabData.set(repo.id, { ...state.tabData.get(repo.id), stashes: res.stashes, loading: false })
+      const cur = state.tabData.get(repo.id) || {}
+      state.tabData.set(repo.id, {
+        ...cur,
+        stashes: Array.isArray(res?.stashes) ? res.stashes : [],
+        loadingTabs: { ...(cur.loadingTabs || {}), stashes: false }
+      })
     } else if (tab === 'commits') {
       const res = await orca.plugin.request('scm.commits.list', { repoPath: repo.path, limit: 30 })
-      state.tabData.set(repo.id, { ...state.tabData.get(repo.id), commits: res.commits, loading: false })
+      const cur = state.tabData.get(repo.id) || {}
+      state.tabData.set(repo.id, {
+        ...cur,
+        commits: Array.isArray(res?.commits) ? res.commits : [],
+        loadingTabs: { ...(cur.loadingTabs || {}), commits: false }
+      })
     }
   } catch (err) {
-    state.tabData.set(repo.id, { ...state.tabData.get(repo.id), loading: false })
-    showToast(`${repo.name}: ${err?.message || err}`, 'error', 5000)
+    const msg = err?.message || String(err)
+    const cur = state.tabData.get(repo.id) || {}
+    state.tabData.set(repo.id, {
+      ...cur,
+      loadingTabs: { ...(cur.loadingTabs || {}), [tab]: false },
+      errorTabs: { ...(cur.errorTabs || {}), [tab]: msg }
+    })
+    showToast(`${repo.name}: ${msg}`, 'error', 5000)
   }
   render()
 }
@@ -669,7 +702,14 @@ function renderBranchesTab(repo) {
     panel.appendChild(mrBtn)
   }
 
-  if (data.loading && !data.branches) {
+  const isLoading = Boolean(data.loadingTabs?.branches)
+  const errText = data.errorTabs?.branches
+  if (errText) {
+    const errBox = makeEl('div', 'error-note', `Lỗi tải nhánh: ${errText}`)
+    panel.appendChild(errBox)
+  }
+
+  if (isLoading && !data.branches) {
     panel.appendChild(makeEl('div', 'clean-note', 'Đang tải danh sách nhánh...'))
     return panel
   }
@@ -680,48 +720,87 @@ function renderBranchesTab(repo) {
     return panel
   }
 
+  const searchWrap = makeEl('div', 'branch-search-row')
+  const searchInput = document.createElement('input')
+  searchInput.type = 'search'
+  searchInput.className = 'search-input'
+  searchInput.placeholder = `Tìm trong ${branches.length} nhánh (tên nhánh, remote, commit)...`
+  searchInput.setAttribute('aria-label', 'Tìm nhánh')
+  searchInput.value = state.branchSearchByRepo.get(repo.id) || ''
+  const countPill = makeEl('span', 'pill pill-muted branch-count-pill')
+  searchWrap.append(searchInput, countPill)
+  panel.appendChild(searchWrap)
+
   const list = makeEl('div', 'sub-list')
-  for (const b of branches) {
-    const row = makeEl('div', 'sub-row')
-    const main = makeEl('div', 'sub-row-main')
-    const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? `${b.name} (hiện tại)` : b.name)
-    const metaParts = [b.commitHash, b.commitDate, b.commitSubject].filter(Boolean)
-    const meta = makeEl('div', 'sub-row-meta', metaParts.join(' | '))
-    main.append(title, meta)
+  const renderBranchRows = (queryText) => {
+    list.innerHTML = ''
+    const filtered = filterBranches(branches, queryText)
+    countPill.textContent = queryText.trim()
+      ? `${filtered.length}/${branches.length}`
+      : `${branches.length}`
 
-    const actions = makeEl('div', 'sub-row-actions')
-    if (b.isRemote) {
-      actions.appendChild(makeEl('span', 'pill pill-muted', b.remoteName || 'remote'))
+    if (filtered.length === 0) {
+      list.appendChild(makeEl('div', 'clean-note', `Không tìm thấy nhánh khớp "${queryText.trim()}".`))
+      return
     }
-    if (!b.isCurrent) {
-      const swBtn = makeEl('button', 'btn btn-xs', 'Chuyển')
-      swBtn.type = 'button'
-      swBtn.addEventListener('click', () =>
-        void runRepoAction(
-          repo,
-          () => orca.plugin.request('scm.branches.switch', { repoPath: repo.path, name: b.name, isRemote: b.isRemote }),
-          { reloadTab: true }
-        )
-      )
-      actions.appendChild(swBtn)
 
-      if (!b.isRemote) {
-        actions.appendChild(
-          makeIconBtn('trash', `Xóa nhánh ${b.name}`, () => {
-            askConfirm(`Xóa nhánh cục bộ "${b.name}" trong ${repo.name}?`, () =>
-              runRepoAction(
-                repo,
-                () => orca.plugin.request('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
-                { reloadTab: true }
-              )
-            )
-          })
-        )
+    for (const b of filtered) {
+      const row = makeEl('div', 'sub-row')
+      const main = makeEl('div', 'sub-row-main')
+      const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? `${b.name} (hiện tại)` : b.name)
+      const metaParts = [b.commitHash, b.commitDate, b.commitSubject].filter(Boolean)
+      const meta = makeEl('div', 'sub-row-meta', metaParts.join(' | '))
+      main.append(title, meta)
+
+      const actions = makeEl('div', 'sub-row-actions')
+      if (b.isRemote) {
+        actions.appendChild(makeEl('span', 'pill pill-muted', b.remoteName || 'remote'))
       }
+      if (!b.isCurrent) {
+        const swBtn = makeEl('button', 'btn btn-xs', 'Chuyển')
+        swBtn.type = 'button'
+        swBtn.addEventListener('click', () =>
+          void runRepoAction(
+            repo,
+            () => orca.plugin.request('scm.branches.switch', { repoPath: repo.path, name: b.name, isRemote: b.isRemote }),
+            { reloadTab: true }
+          )
+        )
+        actions.appendChild(swBtn)
+
+        if (!b.isRemote) {
+          actions.appendChild(
+            makeIconBtn('trash', `Xóa nhánh ${b.name}`, () => {
+              askConfirm(`Xóa nhánh cục bộ "${b.name}" trong ${repo.name}?`, () =>
+                runRepoAction(
+                  repo,
+                  () => orca.plugin.request('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
+                  { reloadTab: true }
+                )
+              )
+            })
+          )
+        }
+      }
+      row.append(main, actions)
+      list.appendChild(row)
     }
-    row.append(main, actions)
-    list.appendChild(row)
   }
+
+  searchInput.addEventListener('input', () => {
+    state.branchSearchByRepo.set(repo.id, searchInput.value)
+    renderBranchRows(searchInput.value)
+  })
+  searchInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && searchInput.value) {
+      e.stopPropagation()
+      searchInput.value = ''
+      state.branchSearchByRepo.set(repo.id, '')
+      renderBranchRows('')
+    }
+  })
+
+  renderBranchRows(searchInput.value)
   panel.appendChild(list)
   return panel
 }
@@ -753,7 +832,13 @@ function renderStashesTab(repo) {
   form.append(input, saveBtn)
   panel.appendChild(form)
 
-  if (data.loading && !data.stashes) {
+  const isLoading = Boolean(data.loadingTabs?.stashes)
+  const errText = data.errorTabs?.stashes
+  if (errText) {
+    panel.appendChild(makeEl('div', 'error-note', `Lỗi tải stash: ${errText}`))
+  }
+
+  if (isLoading && !data.stashes) {
     panel.appendChild(makeEl('div', 'clean-note', 'Đang tải danh sách stash...'))
     return panel
   }
@@ -815,7 +900,13 @@ function renderCommitsTab(repo) {
   const panel = makeEl('div', 'repo-panel')
   const data = state.tabData.get(repo.id) || {}
 
-  if (data.loading && !data.commits) {
+  const isLoading = Boolean(data.loadingTabs?.commits)
+  const errText = data.errorTabs?.commits
+  if (errText) {
+    panel.appendChild(makeEl('div', 'error-note', `Lỗi tải lịch sử commit: ${errText}`))
+  }
+
+  if (isLoading && !data.commits) {
     panel.appendChild(makeEl('div', 'clean-note', 'Đang tải lịch sử commit...'))
     return panel
   }
@@ -910,9 +1001,11 @@ function renderRepoCard(repo) {
   branchBtn.title = repo.upstream ? `Nhánh ${repo.branch} -> ${repo.upstream}` : `Nhánh ${repo.branch}`
   branchBtn.innerHTML = createSvgIcon('branch')
   branchBtn.appendChild(makeEl('span', '', repo.branch))
-  branchBtn.addEventListener('click', () => {
+  branchBtn.addEventListener('click', (e) => {
+    e.stopPropagation()
     setRepoExpanded(repo.id, true)
     state.activeTabs.set(repo.id, 'branches')
+    render()
     void loadTabData(repo, 'branches', true)
   })
   badges.appendChild(branchBtn)
@@ -994,12 +1087,12 @@ function renderRepoCard(repo) {
     for (const td of tabDefs) {
       const tBtn = makeEl('button', `repo-tab ${activeTab === td.id ? 'active' : ''}`.trim(), td.label)
       tBtn.type = 'button'
-      tBtn.addEventListener('click', () => {
+      tBtn.addEventListener('click', (e) => {
+        e.stopPropagation()
         state.activeTabs.set(repo.id, td.id)
-        if (td.id === 'changes') {
-          render()
-        } else {
-          void loadTabData(repo, td.id, false)
+        render()
+        if (td.id !== 'changes') {
+          void loadTabData(repo, td.id, true)
         }
       })
       tabs.appendChild(tBtn)
@@ -1024,6 +1117,7 @@ function renderRepoCard(repo) {
 
 function render() {
   renderTopbar()
+  const prevScrollTop = el.repoList.scrollTop
   el.repoList.innerHTML = ''
 
   if (state.loading && !state.workspaceState) {
@@ -1075,6 +1169,7 @@ function render() {
   for (const repo of visibleRepos) {
     el.repoList.appendChild(renderRepoCard(repo))
   }
+  el.repoList.scrollTop = prevScrollTop
 }
 
 function openPinModal() {

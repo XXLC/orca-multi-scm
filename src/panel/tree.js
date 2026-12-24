@@ -120,6 +120,19 @@ export function filterRepos(repos, { query, onlyChanged, providerFilter, showCle
   })
 }
 
+export function filterBranches(branches, query) {
+  const q = (query || '').trim().toLowerCase()
+  if (!q) return branches
+  return branches.filter((b) => {
+    if (b.name && b.name.toLowerCase().includes(q)) return true
+    if (b.shortName && b.shortName.toLowerCase().includes(q)) return true
+    if (b.remoteName && b.remoteName.toLowerCase().includes(q)) return true
+    if (b.commitHash && b.commitHash.toLowerCase().includes(q)) return true
+    if (b.commitSubject && b.commitSubject.toLowerCase().includes(q)) return true
+    return false
+  })
+}
+
 export function createSvgIcon(name) {
   const paths = {
     refresh:

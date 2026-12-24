@@ -751,6 +751,16 @@ body {
   align-items: center;
 }
 
+.branch-search-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.branch-count-pill {
+  flex-shrink: 0;
+}
+
 .sub-list {
   display: flex;
   flex-direction: column;

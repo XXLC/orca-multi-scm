@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "multi-scm",
   "name": "Multi SCM",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Quản lý mã nguồn đa kho Git (GitLab, GitHub, Git) theo phong cách Source Control của VS Code ngay trong một project trên Orca.",
   "license": "MIT",
   "author": {
