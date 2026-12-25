@@ -37,7 +37,7 @@ Orca's built-in Source Control sidebar targets a single Git repository per works
 ### Option 2: Install via Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.5.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.5.1 --json
 ```
 
 Orca will display the exact execution profile, capabilities, and an `--approve <fingerprint>` command. Review the requested permissions and re-run with the provided `--approve` flag to enable the plugin.

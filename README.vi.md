@@ -37,7 +37,7 @@ Thanh Source Control mặc định của Orca chỉ phục vụ một kho Git du
 ### Cách 2: Cài trực tiếp qua Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.5.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.5.1 --json
 ```
 
 Orca sẽ liệt kê đầy đủ mức thực thi, các quyền yêu cầu và lệnh kèm `--approve <fingerprint>`. Kiểm tra kỹ quyền rồi chạy lại lệnh kèm cờ `--approve` để kích hoạt plugin.
