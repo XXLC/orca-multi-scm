@@ -34,13 +34,15 @@ Multi SCM khai báo `"execution": "trusted-worker"` trong `orca-plugin.json` vì
 | Quyền (Capability) | Mục đích sử dụng |
 | --- | --- |
 | `workspace:read` | Đọc ngữ cảnh workspace hiện tại, danh sách workspace và lắng nghe sự kiện `workspace.changed`, `workspace.created`, `workspace.removed`. |
-| `workspace:write` | Mở tệp thay đổi trực tiếp trong trình soạn thảo của Orca qua `editor.open`. |
-| `storage:own` | Lưu danh sách đường dẫn kho ghim thủ công, trạng thái thu gọn thẻ kho, tùy chọn hiển thị và nháp commit trong bộ nhớ riêng của plugin. |
+| `workspace:write` | Mở tệp thay đổi trực tiếp trong trình soạn thảo của Orca qua `editor.open` và mở worktree sẵn có qua `workspace.open` khi nhánh MR đang mở ở worktree khác. |
+| `storage:own` | Lưu danh sách đường dẫn kho ghim thủ công, trạng thái thu gọn thẻ kho, cấu hình host không bí mật, tùy chọn hiển thị và nháp commit/MR trong bộ nhớ riêng của plugin. |
 | `settings:own` | Đọc và cập nhật các mục cài đặt riêng của plugin nêu trên. |
+| `secrets:own` | Lưu mã hóa Personal Access Token theo từng host GitLab/GitHub qua OS keyring (`orca.secrets`). Token không bao giờ trả về giao diện panel hay ghi log. |
 
 ## Lưu ý bảo mật
 
-- **Chống chèn lệnh shell**: Mọi lệnh `git` đều gọi qua `child_process.spawn` với `shell: false` và mảng tham số tường minh. Nội dung commit truyền qua `stdin` (`git commit -F -`).
+- **Chống chèn lệnh shell**: Mọi lệnh `git`, `gh`, `glab` đều gọi qua `child_process.spawn` với `shell: false` và mảng tham số tường minh. Nội dung commit và thân JSON gửi API đều truyền qua `stdin`.
+- **Cô lập TLS theo từng host**: Chứng chỉ tự ký hoặc tệp Root CA PEM nội bộ của GitLab self-hosted chỉ gắn vào `https.Agent` riêng của đúng host đó; không bao giờ thay đổi biến `NODE_TLS_REJECT_UNAUTHORIZED` toàn cục.
 - **Gọi CLI agent an toàn**: Các agent chạy ở chế độ không tương tác, tắt công cụ hoặc chỉ đọc (`claude --tools "" --no-session-persistence`, `codex exec --ephemeral --sandbox read-only`, `agy --disable-slash-commands`, `codewhale exec` không bật `--auto`). Tên model được kiểm tra theo biểu thức `/^[a-zA-Z0-9._:@/-]{1,120}$/`.
-- **Bảo vệ thông tin xác thực**: Thông tin đăng nhập nhúng trong URL remote HTTP/HTTPS được lược bỏ trước khi hiển thị hoặc tạo liên kết web; biến `GIT_TERMINAL_PROMPT=0` tránh treo tiến trình khi thiếu xác thực.
+- **Bảo vệ thông tin xác thực**: Thông tin đăng nhập nhúng trong URL remote HTTP/HTTPS được lược bỏ trước khi hiển thị hoặc tạo liên kết web; token và header xác thực được lọc sạch khỏi mọi thông báo lỗi và log; biến `GIT_TERMINAL_PROMPT=0`, `GH_PROMPT_DISABLED=1`, `GLAB_NO_PROMPT=1` tránh treo tiến trình.
 - **Cách ly panel**: Giao diện HTML chạy trong khung cách ly của Orca, chỉ trao đổi với worker của chính plugin qua `orca.plugin.request` và `orca.plugin.on`. Liên kết web ngoài chỉ mở qua `orca.shell.openExternal` khi người dùng bấm trực tiếp.

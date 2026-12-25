@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "multi-scm",
   "name": "Multi SCM",
-  "version": "1.4.0",
-  "description": "VS Code-style multi-repository Git Source Control panel for Orca (GitLab, GitHub, Bitbucket, Azure DevOps, Git) with AI commit message suggestions.",
+  "version": "1.5.0",
+  "description": "VS Code-style multi-repository Git Source Control panel for Orca (GitLab, GitHub, Bitbucket, Azure DevOps, Git) with AI commit suggestions and Merge/Pull Request create & review workflows.",
   "license": "MIT",
   "author": {
     "name": "XXLC",
@@ -267,6 +267,9 @@
     },
     {
       "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
     }
   ]
 }

@@ -34,13 +34,15 @@ Multi SCM declares `"execution": "trusted-worker"` in `orca-plugin.json` because
 | Capability | Purpose |
 | --- | --- |
 | `workspace:read` | Reads the active workspace context, workspace list, and workspace change events (`workspace.changed`, `workspace.created`, `workspace.removed`). |
-| `workspace:write` | Opens changed files inside Orca's editor via `editor.open`. |
-| `storage:own` | Persists manually pinned repository paths, collapsed card states, view preferences, and commit message drafts in plugin-private storage. |
+| `workspace:write` | Opens changed files inside Orca's editor via `editor.open` and opens linked worktrees via `workspace.open` when a checked-out MR branch belongs to another worktree. |
+| `storage:own` | Persists manually pinned repository paths, collapsed card states, non-secret host metadata, view preferences, and commit/MR drafts in plugin-private storage. |
 | `settings:own` | Reads and saves the plugin settings listed above. |
+| `secrets:own` | Stores optional per-host GitLab/GitHub Personal Access Tokens encrypted via OS keyring (`orca.secrets`). Tokens are never returned to the panel or logged. |
 
 ## Security Notes
 
-- **No shell injection**: All `git` commands run via `child_process.spawn` with `shell: false` and explicit argument arrays. Commit messages are passed via `stdin` (`git commit -F -`).
+- **No shell injection**: All `git`, `gh`, and `glab` commands run via `child_process.spawn` with `shell: false` and explicit argument arrays. Commit messages and API JSON bodies are passed via `stdin`.
+- **Per-host TLS isolation**: Self-signed certificates or private CA PEM files for self-hosted GitLab are attached to a per-host `https.Agent` only; global `NODE_TLS_REJECT_UNAUTHORIZED` is never modified.
 - **Safe CLI invocation**: Agent CLIs run non-interactively with read-only or tools-disabled flags (`claude --tools "" --no-session-persistence`, `codex exec --ephemeral --sandbox read-only`, `agy --disable-slash-commands`, `codewhale exec` without `--auto`). Model names are validated against `/^[a-zA-Z0-9._:@/-]{1,120}$/`.
-- **Credential hygiene**: Embedded credentials in HTTP/HTTPS remote URLs are stripped before display or web URL construction, and `GIT_TERMINAL_PROMPT=0` prevents headless hangs.
+- **Credential hygiene**: Embedded credentials in HTTP/HTTPS remote URLs are stripped before display or web URL construction; tokens and auth headers are redacted from error messages and logs; `GIT_TERMINAL_PROMPT=0`, `GH_PROMPT_DISABLED=1`, and `GLAB_NO_PROMPT=1` prevent headless hangs.
 - **No direct network access from the panel**: The HTML panel runs inside Orca's isolated frame and communicates exclusively with its own worker via `orca.plugin.request` and `orca.plugin.on`. External browser links use `orca.shell.openExternal` only on explicit user clicks.

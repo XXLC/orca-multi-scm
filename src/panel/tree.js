@@ -2,6 +2,22 @@
  * Pure UI helpers for Multi SCM panel (tree building, formatting, icons).
  */
 
+export function cleanJsonInput(value) {
+  if (value === undefined) return undefined
+  return JSON.parse(JSON.stringify(value))
+}
+
+export function pluginRequest(name, input, options) {
+  const cleaned = cleanJsonInput(input)
+  if (options !== undefined) {
+    return orca.plugin.request(name, cleaned, options)
+  }
+  if (cleaned !== undefined) {
+    return orca.plugin.request(name, cleaned)
+  }
+  return orca.plugin.request(name)
+}
+
 export function splitFilePath(filePath) {
   const normalized = String(filePath || '').replace(/\\/g, '/')
   const idx = normalized.lastIndexOf('/')
@@ -96,13 +112,17 @@ export function repoStateLabel(state) {
   }
 }
 
-export function filterRepos(repos, { query, onlyChanged, providerFilter, showCleanRepos }) {
+export function filterRepos(repos, { query, onlyChanged, providerFilter, showCleanRepos, needsReviewRepoIds }) {
   const q = (query || '').trim().toLowerCase()
   return repos.filter((repo) => {
-    if (onlyChanged && repo.totalChanges === 0) return false
-    if (!onlyChanged && !showCleanRepos && repo.totalChanges === 0 && !q) return false
+    if (providerFilter === 'needs-review') {
+      if (!needsReviewRepoIds || !needsReviewRepoIds.has(repo.id)) return false
+    } else {
+      if (onlyChanged && repo.totalChanges === 0) return false
+      if (!onlyChanged && !showCleanRepos && repo.totalChanges === 0 && !q) return false
+    }
 
-    if (providerFilter && providerFilter !== 'all') {
+    if (providerFilter && providerFilter !== 'all' && providerFilter !== 'needs-review') {
       const providers = new Set([repo.primaryProvider, ...(repo.remotes || []).map((r) => r.provider)])
       if (providerFilter === 'git') {
         if (providers.has('gitlab') || providers.has('github')) return false
@@ -163,6 +183,18 @@ export function createSvgIcon(name) {
       '<path d="m6 9 6 6 6-6"/>',
     chevronRight:
       '<path d="m9 18 6-6-6-6"/>',
+    chevronLeft:
+      '<path d="m15 18-6-6 6-6"/>',
+    lock:
+      '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    pr:
+      '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7"/><line x1="6" y1="9" x2="6" y2="21"/>',
+    check:
+      '<polyline points="20 6 9 17 4 12"/>',
+    copy:
+      '<rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/>',
+    wrap:
+      '<line x1="3" y1="6" x2="21" y2="6"/><path d="M3 12h15a3 3 0 1 1 0 6h-4"/><polyline points="16 16 14 18 16 20"/><line x1="3" y1="18" x2="10" y2="18"/>',
     tree:
       '<path d="M3 5h6"/><path d="M3 12h4"/><path d="M3 19h4"/><path d="M11 12h10"/><path d="M11 19h10"/><path d="M13 5h8"/>',
     list:

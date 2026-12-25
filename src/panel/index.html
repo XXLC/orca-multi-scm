@@ -19,6 +19,7 @@
             <button id="btn-fetch-all" class="icon-btn" title="Fetch all Git repositories" aria-label="Fetch all"></button>
             <button id="btn-view-mode" class="icon-btn" title="Toggle Flat List / Folder Tree" aria-label="Toggle view mode"></button>
             <button id="btn-only-changed" class="icon-btn" title="Show only repositories with changes" aria-label="Filter changed repositories"></button>
+            <button id="btn-host-auth" class="icon-btn" title="GitLab / GitHub Host Authentication" aria-label="Host authentication"></button>
             <button id="btn-ai-config" class="icon-btn" title="AI Commit Settings (Agent and Model)" aria-label="AI settings"></button>
             <button id="btn-pin-repo" class="icon-btn" title="Pin external Git repository" aria-label="Pin Git repository"></button>
           </div>
@@ -36,6 +37,7 @@
           <button class="filter-chip active" data-provider="all">All</button>
           <button class="filter-chip" data-provider="gitlab">GitLab</button>
           <button class="filter-chip" data-provider="github">GitHub</button>
+          <button class="filter-chip" data-provider="needs-review" id="chip-needs-review">Needs Review</button>
           <button class="filter-chip" data-provider="git">Other</button>
         </div>
       </header>
@@ -181,6 +183,24 @@
             <div class="diff-actions" id="diff-actions"></div>
           </div>
           <div id="diff-content" class="diff-content"></div>
+        </div>
+      </div>
+
+      <div id="mr-overlay" class="overlay overlay-full hidden" role="dialog" aria-modal="true">
+        <div class="diff-shell" id="mr-overlay-shell"></div>
+      </div>
+
+      <div id="hosts-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="hosts-modal-title">
+        <div class="dialog dialog-tall">
+          <div class="dialog-header">
+            <h2 id="hosts-modal-title" class="dialog-title">GitLab / GitHub Host Authentication</h2>
+            <button id="hosts-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
+          </div>
+          <div id="hosts-modal-body" class="dialog-body dialog-scroll"></div>
+          <div class="dialog-footer">
+            <button id="hosts-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+            <button id="hosts-done" class="btn btn-primary btn-sm">Close</button>
+          </div>
         </div>
       </div>
     </div>

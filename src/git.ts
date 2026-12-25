@@ -10,6 +10,8 @@ import type {
   FileChange,
   FileChangeStatus,
   GitProvider,
+  HostingProvider,
+  MrTemplateOption,
   RemoteInfo,
   RepoOperationState,
   RepoSnapshot,
@@ -145,8 +147,17 @@ export async function runGit(
   })
 }
 
-export function detectProvider(host: string): GitProvider {
-  const lower = host.toLowerCase()
+export function detectProvider(
+  host: string,
+  overrides?: Record<string, HostingProvider>
+): GitProvider {
+  const lower = host.trim().toLowerCase()
+  if (overrides) {
+    const exact = overrides[lower]
+    if (exact) return exact
+    const withoutPort = lower.replace(/:\d+$/, '')
+    if (overrides[withoutPort]) return overrides[withoutPort]
+  }
   if (lower === 'github.com' || lower.endsWith('.github.com') || lower.includes('github')) {
     return 'github'
   }
@@ -167,7 +178,10 @@ export function detectProvider(host: string): GitProvider {
   return 'git'
 }
 
-export function parseRemoteUrl(rawUrl: string): {
+export function parseRemoteUrl(
+  rawUrl: string,
+  overrides?: Record<string, HostingProvider>
+): {
   provider: GitProvider
   host: string
   repoSlug: string
@@ -183,7 +197,7 @@ export function parseRemoteUrl(rawUrl: string): {
   if (scpMatch && !/^[a-zA-Z]+:\/\//.test(trimmed) && !/^[a-zA-Z]:[\\/]/.test(trimmed)) {
     const host = scpMatch[1]
     const repoPath = scpMatch[2].replace(/^\/+/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
-    const provider = detectProvider(host)
+    const provider = detectProvider(host, overrides)
     return {
       provider,
       host,
@@ -196,21 +210,21 @@ export function parseRemoteUrl(rawUrl: string): {
   if (/^(https?|ssh|git):\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed)
-      const host = parsed.hostname
+      const isHttp = parsed.protocol === 'http:' || parsed.protocol === 'https:'
+      const hasCustomHttpPort =
+        isHttp &&
+        Boolean(parsed.port) &&
+        !((parsed.protocol === 'https:' && parsed.port === '443') ||
+          (parsed.protocol === 'http:' && parsed.port === '80'))
+      const host = hasCustomHttpPort ? `${parsed.hostname}:${parsed.port}` : parsed.hostname
       const repoPath = parsed.pathname.replace(/^\/+/, '').replace(/\.git$/i, '').replace(/\/+$/, '')
-      const provider = detectProvider(host)
+      const provider = detectProvider(host, overrides)
       const protocol = parsed.protocol === 'http:' ? 'http:' : 'https:'
-      const portPart =
-        parsed.protocol === 'http:' || parsed.protocol === 'https:'
-          ? parsed.port
-            ? `:${parsed.port}`
-            : ''
-          : ''
       return {
         provider,
         host,
         repoSlug: repoPath,
-        webUrl: host && repoPath ? `${protocol}//${host}${portPart}/${repoPath}` : null
+        webUrl: host && repoPath ? `${protocol}//${host}/${repoPath}` : null
       }
     } catch {
       return { provider: 'git', host: '', repoSlug: trimmed, webUrl: null }
@@ -250,7 +264,27 @@ export function pickPrimaryRemote(remotes: RemoteInfo[]): RemoteInfo | undefined
   return remotes.find((r) => r.name === 'origin') ?? remotes[0]
 }
 
-export function parseRemotesOutput(stdout: string): RemoteInfo[] {
+export function pickHostingRemote(
+  remotes: RemoteInfo[],
+  preferredRemoteName?: string
+): RemoteInfo | undefined {
+  const hostingRemotes = remotes.filter((r) => r.provider === 'gitlab' || r.provider === 'github')
+  if (hostingRemotes.length === 0) return undefined
+  if (preferredRemoteName) {
+    const exact = hostingRemotes.find((r) => r.name === preferredRemoteName)
+    if (exact) return exact
+  }
+  return (
+    hostingRemotes.find((r) => r.name === 'upstream') ??
+    hostingRemotes.find((r) => r.name === 'origin') ??
+    hostingRemotes[0]
+  )
+}
+
+export function parseRemotesOutput(
+  stdout: string,
+  overrides?: Record<string, HostingProvider>
+): RemoteInfo[] {
   const map = new Map<string, { fetchUrl: string; pushUrl: string }>()
   for (const line of stdout.split(/\r?\n/)) {
     const match = /^(\S+)\s+(.+?)\s+\((fetch|push)\)$/.exec(line.trim())
@@ -265,7 +299,7 @@ export function parseRemotesOutput(stdout: string): RemoteInfo[] {
   const remotes: RemoteInfo[] = []
   for (const [name, urls] of map.entries()) {
     const effectiveUrl = urls.fetchUrl || urls.pushUrl
-    const parsed = parseRemoteUrl(effectiveUrl)
+    const parsed = parseRemoteUrl(effectiveUrl, overrides)
     remotes.push({
       name,
       fetchUrl: sanitizeRemoteForDisplay(urls.fetchUrl || effectiveUrl),
@@ -554,7 +588,8 @@ export async function resolveRepoRoot(inputPath: string): Promise<string> {
 export async function getRepoSnapshot(
   repoPath: string,
   workspaceRoot: string | null,
-  pinned: boolean
+  pinned: boolean,
+  hostProviderOverrides?: Record<string, HostingProvider>
 ): Promise<RepoSnapshot> {
   const normalized = normalizeFsPath(repoPath)
   const name = path.basename(normalized) || normalized
@@ -580,7 +615,7 @@ export async function getRepoSnapshot(
     ])
 
     const parsed = parsePorcelainV2(statusRes.stdout)
-    const remotes = parseRemotesOutput(remotesRes.stdout)
+    const remotes = parseRemotesOutput(remotesRes.stdout, hostProviderOverrides)
     const primary = pickPrimaryRemote(remotes)
     const primaryProvider: GitProvider = primary?.provider ?? 'git'
     const totalChanges =
@@ -1227,5 +1262,360 @@ export async function getCommitDiffContext(
     recentCommits,
     fileSummary: fileSummaryLines.join('\n'),
     diffText: diffText || '(No text diff available; only binary or path-only changes.)'
+  }
+}
+
+export async function listRepoRemotes(
+  repoPath: string,
+  hostProviderOverrides?: Record<string, HostingProvider>
+): Promise<RemoteInfo[]> {
+  const res = await runGit(repoPath, ['remote', '-v'], { allowFailure: true })
+  return parseRemotesOutput(res.stdout, hostProviderOverrides)
+}
+
+export async function getDefaultBranchName(repoPath: string, remoteName = 'origin'): Promise<string> {
+  const symRes = await runGit(
+    repoPath,
+    ['symbolic-ref', '--short', `refs/remotes/${remoteName}/HEAD`],
+    { allowFailure: true }
+  )
+  if (symRes.exitCode === 0 && symRes.stdout.trim()) {
+    const ref = symRes.stdout.trim()
+    const prefix = `${remoteName}/`
+    return ref.startsWith(prefix) ? ref.slice(prefix.length) : ref
+  }
+
+  const branches = await listBranches(repoPath)
+  const names = new Set(branches.map((b) => b.shortName))
+  for (const candidate of ['main', 'master', 'develop', 'dev']) {
+    if (names.has(candidate)) return candidate
+  }
+  return branches.find((b) => !b.isCurrent)?.shortName || branches[0]?.shortName || 'main'
+}
+
+export async function pushBranchToRemote(
+  repoPath: string,
+  remoteName: string,
+  branchName: string
+): Promise<string> {
+  const res = await runGit(repoPath, ['push', '-u', remoteName, branchName], { timeoutMs: 60_000 })
+  return res.stderr.trim() || res.stdout.trim() || `Pushed ${branchName} to ${remoteName}.`
+}
+
+export async function getGitSslCaInfo(repoPath: string, baseUrl?: string): Promise<string | null> {
+  if (baseUrl) {
+    const specific = await runGit(repoPath, ['config', '--get', `http.${baseUrl}.sslCAInfo`], {
+      allowFailure: true
+    })
+    if (specific.exitCode === 0 && specific.stdout.trim()) {
+      return specific.stdout.trim()
+    }
+  }
+  const general = await runGit(repoPath, ['config', '--get', 'http.sslCAInfo'], { allowFailure: true })
+  if (general.exitCode === 0 && general.stdout.trim()) {
+    return general.stdout.trim()
+  }
+  return null
+}
+
+export async function detectMrTemplates(
+  repoPath: string,
+  provider: HostingProvider
+): Promise<MrTemplateOption[]> {
+  const templates: MrTemplateOption[] = []
+  const seen = new Set<string>()
+
+  async function tryReadFile(relPath: string, displayName: string): Promise<void> {
+    const full = path.join(repoPath, relPath)
+    const key = pathKey(full)
+    if (seen.has(key)) return
+    try {
+      const stat = await fs.stat(full)
+      if (!stat.isFile() || stat.size > 64_000) return
+      const content = await fs.readFile(full, 'utf8')
+      seen.add(key)
+      templates.push({ name: displayName, path: toPosixPath(relPath), content })
+    } catch {
+      // Template does not exist
+    }
+  }
+
+  async function tryReadDir(relDir: string): Promise<void> {
+    const fullDir = path.join(repoPath, relDir)
+    try {
+      const entries = await fs.readdir(fullDir, { withFileTypes: true })
+      for (const entry of entries) {
+        if (!entry.isFile() || !/\.md$/i.test(entry.name)) continue
+        const name = entry.name.replace(/\.md$/i, '')
+        await tryReadFile(path.join(relDir, entry.name), name)
+      }
+    } catch {
+      // Directory does not exist
+    }
+  }
+
+  if (provider === 'gitlab') {
+    await tryReadDir(path.join('.gitlab', 'merge_request_templates'))
+  } else {
+    await tryReadFile(path.join('.github', 'pull_request_template.md'), 'Default')
+    await tryReadFile(path.join('.github', 'PULL_REQUEST_TEMPLATE.md'), 'Default')
+    await tryReadFile('pull_request_template.md', 'Default')
+    await tryReadFile(path.join('docs', 'pull_request_template.md'), 'Default')
+    await tryReadDir(path.join('.github', 'PULL_REQUEST_TEMPLATE'))
+    await tryReadDir(path.join('.github', 'pull_request_template'))
+  }
+
+  return templates
+}
+
+export type BranchCompareContext = {
+  repoName: string
+  sourceBranch: string
+  targetBranch: string
+  unpushedCommits: number
+  aheadOfTarget: number
+  commitSubjects: string[]
+  fileSummary: string
+  fileCount: number
+  diffText: string
+}
+
+async function resolveGitRef(repoPath: string, branch: string, remoteName: string): Promise<string> {
+  const localCheck = await runGit(repoPath, ['rev-parse', '--verify', `refs/heads/${branch}`], {
+    allowFailure: true
+  })
+  if (localCheck.exitCode === 0) return `refs/heads/${branch}`
+  const remoteCheck = await runGit(
+    repoPath,
+    ['rev-parse', '--verify', `refs/remotes/${remoteName}/${branch}`],
+    { allowFailure: true }
+  )
+  if (remoteCheck.exitCode === 0) return `refs/remotes/${remoteName}/${branch}`
+  return branch
+}
+
+export async function getBranchCompareContext(
+  repoPath: string,
+  params: { targetBranch: string; sourceBranch: string; remoteName?: string; maxDiffChars?: number }
+): Promise<BranchCompareContext> {
+  const normalized = normalizeFsPath(repoPath)
+  const repoName = path.basename(normalized) || normalized
+  const remoteName = params.remoteName || 'origin'
+  const maxDiffChars = params.maxDiffChars ?? 16_000
+
+  const [srcRef, tgtRef] = await Promise.all([
+    resolveGitRef(normalized, params.sourceBranch, remoteName),
+    resolveGitRef(normalized, params.targetBranch, remoteName)
+  ])
+
+  let unpushedCommits = 0
+  const remoteSrcCheck = await runGit(
+    normalized,
+    ['rev-parse', '--verify', `refs/remotes/${remoteName}/${params.sourceBranch}`],
+    { allowFailure: true }
+  )
+  if (remoteSrcCheck.exitCode === 0) {
+    const cntRes = await runGit(
+      normalized,
+      ['rev-list', '--count', `refs/remotes/${remoteName}/${params.sourceBranch}..${srcRef}`],
+      { allowFailure: true }
+    )
+    unpushedCommits = Number.parseInt(cntRes.stdout.trim(), 10) || 0
+  } else {
+    const cntRes = await runGit(normalized, ['rev-list', '--count', `${tgtRef}..${srcRef}`], {
+      allowFailure: true
+    })
+    unpushedCommits = Number.parseInt(cntRes.stdout.trim(), 10) || 0
+  }
+
+  const [logRes, nameStatusRes] = await Promise.all([
+    runGit(normalized, ['log', '-n', '30', '--format=%s', `${tgtRef}..${srcRef}`], { allowFailure: true }),
+    runGit(normalized, ['diff', '--name-status', `${tgtRef}...${srcRef}`], { allowFailure: true })
+  ])
+
+  const commitSubjects = logRes.stdout
+    .split(/\r?\n/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+
+  const changedFiles: { status: string; path: string }[] = []
+  for (const line of nameStatusRes.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length >= 2) {
+      const filePath = parts[parts.length - 1]
+      changedFiles.push({ status: parts[0][0] || 'M', path: filePath })
+    }
+  }
+
+  const diffTargets = changedFiles
+    .filter((f) => !LOCKFILE_NAMES.has(path.basename(f.path).toLowerCase()))
+    .slice(0, 40)
+    .map((f) => f.path)
+
+  let diffText = ''
+  if (diffTargets.length > 0) {
+    const diffRes = await runGit(
+      normalized,
+      ['diff', '--unified=2', '--no-color', `${tgtRef}...${srcRef}`, '--', ...diffTargets],
+      { allowFailure: true }
+    )
+    diffText = diffRes.stdout
+  }
+  if (diffText.length > maxDiffChars) {
+    diffText = `${diffText.slice(0, maxDiffChars)}\n... (diff truncated due to size)`
+  }
+
+  const fileSummary = changedFiles
+    .slice(0, 60)
+    .map((f) => `- [${f.status}] ${f.path}`)
+    .join('\n')
+
+  return {
+    repoName,
+    sourceBranch: params.sourceBranch,
+    targetBranch: params.targetBranch,
+    unpushedCommits,
+    aheadOfTarget: commitSubjects.length,
+    commitSubjects,
+    fileSummary: fileSummary || '(No file differences detected locally)',
+    fileCount: changedFiles.length,
+    diffText: diffText || '(No text diff available locally.)'
+  }
+}
+
+export type WorktreeEntry = {
+  path: string
+  branch: string | null
+}
+
+export async function listWorktrees(repoPath: string): Promise<WorktreeEntry[]> {
+  const res = await runGit(repoPath, ['worktree', 'list', '--porcelain'], { allowFailure: true })
+  if (res.exitCode !== 0) return []
+  const entries: WorktreeEntry[] = []
+  let currentPath: string | null = null
+  let currentBranch: string | null = null
+  for (const rawLine of res.stdout.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (!line) {
+      if (currentPath) {
+        entries.push({ path: normalizeFsPath(currentPath), branch: currentBranch })
+      }
+      currentPath = null
+      currentBranch = null
+      continue
+    }
+    if (line.startsWith('worktree ')) {
+      currentPath = line.slice('worktree '.length).trim()
+    } else if (line.startsWith('branch refs/heads/')) {
+      currentBranch = line.slice('branch refs/heads/'.length).trim()
+    }
+  }
+  if (currentPath) {
+    entries.push({ path: normalizeFsPath(currentPath), branch: currentBranch })
+  }
+  return entries
+}
+
+export async function checkoutMrBranch(
+  repoPath: string,
+  params: {
+    provider: HostingProvider
+    remoteName: string
+    number: number
+    sourceBranch: string
+    isCrossFork: boolean
+    stashFirst?: boolean
+  }
+): Promise<{
+  status: 'checked_out' | 'dirty' | 'used_in_worktree'
+  branch: string
+  message: string
+  worktreePath: string | null
+}> {
+  const normalized = normalizeFsPath(repoPath)
+  const safeBranchSlug = params.sourceBranch
+    .replace(/[^a-zA-Z0-9._/-]/g, '-')
+    .replace(/^\/+|\/+$/g, '')
+    .slice(0, 60) || 'head'
+  const targetLocalBranch = params.isCrossFork
+    ? `${params.provider === 'gitlab' ? 'mr' : 'pr'}/${params.number}/${safeBranchSlug}`
+    : params.sourceBranch
+
+  // Check if another worktree already holds this branch
+  const worktrees = await listWorktrees(normalized)
+  const conflictWt = worktrees.find(
+    (wt) => wt.branch === targetLocalBranch && pathKey(wt.path) !== pathKey(normalized)
+  )
+  if (conflictWt) {
+    return {
+      status: 'used_in_worktree',
+      branch: targetLocalBranch,
+      worktreePath: conflictWt.path,
+      message: `Branch "${targetLocalBranch}" is already checked out in another worktree: ${conflictWt.path}`
+    }
+  }
+
+  // Check dirty working tree before switching
+  const statusRes = await runGit(normalized, ['status', '--porcelain=v2', '--branch', '-uall', '-z'])
+  const parsed = parsePorcelainV2(statusRes.stdout)
+  const hasDirty =
+    parsed.staged.length + parsed.unstaged.length + parsed.conflicts.length > 0
+  if (hasDirty && !params.stashFirst) {
+    return {
+      status: 'dirty',
+      branch: targetLocalBranch,
+      worktreePath: null,
+      message: `Working tree has uncommitted changes. Stash changes before checking out "${targetLocalBranch}"?`
+    }
+  }
+
+  if (hasDirty && params.stashFirst) {
+    await createStash(normalized, `Auto-stash before checking out ${targetLocalBranch}`, true)
+  }
+
+  if (params.isCrossFork) {
+    const virtualRef =
+      params.provider === 'gitlab'
+        ? `refs/merge-requests/${params.number}/head`
+        : `pull/${params.number}/head`
+    await runGit(normalized, ['fetch', params.remoteName, `${virtualRef}:refs/heads/${targetLocalBranch}`, '--force'], {
+      timeoutMs: 60_000
+    })
+    await runGit(normalized, ['switch', targetLocalBranch])
+    return {
+      status: 'checked_out',
+      branch: targetLocalBranch,
+      worktreePath: null,
+      message: `Checked out cross-fork branch "${targetLocalBranch}" from ${params.remoteName}.`
+    }
+  }
+
+  await runGit(normalized, ['fetch', params.remoteName, params.sourceBranch], { timeoutMs: 60_000 })
+  const localExists = await runGit(
+    normalized,
+    ['show-ref', '--verify', `refs/heads/${targetLocalBranch}`],
+    { allowFailure: true }
+  )
+  if (localExists.exitCode === 0) {
+    await runGit(normalized, ['switch', targetLocalBranch])
+    await runGit(normalized, ['merge', '--ff-only', `${params.remoteName}/${params.sourceBranch}`], {
+      allowFailure: true
+    })
+  } else {
+    await runGit(normalized, [
+      'switch',
+      '-c',
+      targetLocalBranch,
+      '--track',
+      `${params.remoteName}/${params.sourceBranch}`
+    ])
+  }
+
+  return {
+    status: 'checked_out',
+    branch: targetLocalBranch,
+    worktreePath: null,
+    message: `Checked out branch "${targetLocalBranch}" from ${params.remoteName}.`
   }
 }

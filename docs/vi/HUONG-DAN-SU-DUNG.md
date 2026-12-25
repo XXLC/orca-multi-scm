@@ -64,3 +64,27 @@ Multi SCM có thể tự soạn nội dung commit dựa trên diff thực tế b
 3. Chọn **Model** từ danh sách gợi ý (riêng `agy` sẽ tự truy vấn `agy models` để nạp danh sách model hiện có trên máy), để trống nếu muốn dùng model mặc định của agent, hoặc nhập trực tiếp tên model tùy chỉnh.
 4. Chọn **Ngôn ngữ** (`auto` để theo ngôn ngữ giao diện đang dùng của Orca, hoặc chọn trực tiếp `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`), **Phong cách** (`Conventional Commits`, `Concise single line`, `Detailed multi-line`) và **Hướng dẫn bổ sung** (nếu cần), rồi bấm **Save Settings**.
 5. Trong kho đang có thay đổi, bấm **Gợi ý AI**. Plugin ưu tiên đọc diff các tệp đã stage (nếu chưa stage sẽ đọc thay đổi thư mục làm việc), bỏ qua nội dung các tệp lockfile lớn, kèm theo 5 commit gần nhất để khớp phong cách dự án và điền kết quả vào ô commit để bạn rà soát trước khi commit.
+
+## 7. Tạo và Duyệt Merge Request (GitLab) / Pull Request (GitHub)
+
+### Xác thực theo từng Host
+
+Bấm biểu tượng ổ khóa trên thanh đầu trang để mở **Xác thực Host GitLab / GitHub**:
+
+- **Ưu tiên CLI**: Nếu máy đã cài và đăng nhập `glab` (cho GitLab / self-hosted GitLab) hoặc `gh` (cho GitHub), Multi SCM tự động gọi `glab api` / `gh api` mà không cần nhập token riêng.
+- **Dự phòng bằng PAT mã hóa**: Khi không có CLI hoặc muốn dùng token riêng, bạn có thể lưu Personal Access Token cho từng host trong kho bí mật mã hóa bởi OS keyring của Orca (`secrets:own`). Token không bao giờ trả về giao diện panel hay ghi vào log.
+- **GitLab nội bộ (self-hosted)**: Cho phép ánh xạ tên miền tùy chỉnh (ví dụ `git.example.org`), ghi đè API Base URL, trỏ tệp Root CA PEM nội bộ hoặc bật chấp nhận chứng chỉ tự ký cô lập riêng cho đúng host đó.
+
+### Danh sách, Bộ lọc và Tạo MR / PR
+
+- Mở tab **MRs** / **PRs** trên thẻ kho GitLab hoặc GitHub (nếu kho có cả `upstream` và `origin`, có thể chọn remote mục tiêu ngay đầu tab).
+- Lọc theo trạng thái/phạm vi (`Đang mở`, `Chờ tôi duyệt`, `Giao cho tôi`, `Tôi tạo`, `Đã merge`), ô tìm kiếm, **Người được giao (Assignee)** và **Milestone**, hoặc bấm chip **Cần duyệt** trên thanh đầu trang để lọc nhanh toàn bộ workspace.
+- Bấm **+ Tạo MR** / **+ Tạo PR** để chọn nhánh nguồn/đích, tự động push commit chưa đẩy, nạp mẫu `.gitlab/merge_request_templates/` hoặc `.github/pull_request_template.md`, chạy **AI soạn tiêu đề & mô tả**, và chọn người duyệt, người phụ trách, milestone, nhãn, Draft, Squash và xóa nhánh nguồn.
+
+### Duyệt, Bình luận, Checkout và Merge
+
+- Bấm vào một MR/PR (hoặc huy hiệu MR ngay cạnh tên nhánh trên thẻ kho) để mở **Review Overlay**.
+- **Tổng quan**: Đọc mô tả, xem trạng thái phê duyệt và CI, chạy **AI Review diff** (bấm **Điền bình luận** trên từng phát hiện để nhảy tới đúng tệp/dòng và điền sẵn nháp bình luận để bạn tự duyệt trước khi gửi), gửi/trả lời/đánh dấu đã xử lý thảo luận, hoặc bấm **Chép ngữ cảnh sửa** để chép nhanh đường dẫn, đoạn diff và nội dung góp ý dán vào agent trong Orca.
+- **Tệp**: Chuyển tệp bằng thanh chọn gọn phía trên và nút `<` / `>`, bật/tắt **Xuống dòng**, mở tệp trong Orca Editor và bấm `+` ở đầu dòng diff để bình luận inline.
+- **Checkout**: Bấm **Checkout** để fetch và chuyển sang nhánh của MR/PR kiểm thử cục bộ (hỗ trợ cả PR/MR từ fork qua virtual ref, phát hiện xung đột worktree và đề nghị Stash tạm nếu thư mục đang có thay đổi chưa commit).
+- **Hành động duyệt**: Hỗ trợ **Mở trên Web**, **Duyệt (Approve)** / **Hủy duyệt**, **Yêu cầu sửa** và **Merge** (có thanh xác nhận chọn chiến lược merge và chốt chặn kiểm tra SHA đầu nhánh chống ghi đè khi có commit mới).

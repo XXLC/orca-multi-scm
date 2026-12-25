@@ -20,7 +20,9 @@ Orca's built-in Source Control sidebar targets a single Git repository per works
   - **Branches** tab with real-time branch search (filter by branch name, remote, commit hash, or subject), switch local/remote branches, create new branches, and delete local branches.
   - **Stash** tab to save, pop, apply, and drop stashes.
   - **History** tab to browse recent commits, inspect full commit file lists and diffs, and open commits on the web.
-- **AI commit message suggestions**: Generate commit messages directly from staged (or working-tree) diffs using your preferred CLI agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model, and Orca-aligned reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`), with configurable language (`auto` following Orca UI locale, all 11 built-in Orca languages, and Vietnamese), style (`conventional`, `concise`, `detailed`), and custom instructions.
+  - **MRs / PRs** tab (GitLab, self-hosted GitLab, and GitHub): list and filter by state, scope, search, Assignee, and Milestone; view current-branch MR/PR badges on repo cards; filter across the whole workspace with **Needs Review**; create MRs/PRs with local template detection, unpushed auto-push, and **AI Draft Title & Description**; review in a narrow-sidebar-optimized overlay with file dropdown, word-wrap toggle, inline line comments, Resolve/Reopen, **AI Review Diff** with one-click Prefill Comment, **Copy Fix Context**, **Quick Checkout** (worktree-aware and cross-fork safe), **Open on Web**, Approve/Revoke, Request Changes, and SHA-guarded Merge (`merge`/`squash`/`rebase`).
+- **Per-host GitLab / GitHub authentication**: Automatically prefers authenticated `glab` / `gh` CLI (`glab api` / `gh api`), with fallback to per-host Personal Access Tokens stored encrypted via Orca's OS keyring (`secrets:own`), custom domain-to-provider mapping, custom Root CA PEM support, and per-host TLS isolation.
+- **AI commit message suggestions**: Generate commit messages directly from staged (or working-tree) diffs using your preferred CLI agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model, and dynamically discovered Orca/provider reasoning effort, with configurable language (`auto` following Orca UI locale, all 11 built-in Orca languages, and Vietnamese), style (`conventional`, `concise`, `detailed`), and custom instructions.
 - **Automatic Orca language sync with manual override**: Both the panel display language (`uiLanguage`) and AI commit message language (`commitLanguage`) automatically follow Orca's active UI language by default across all 11 built-in Orca locales (`en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`) plus Vietnamese (`vi`), while letting you override either setting independently at any time.
 - **Workspace filtering and status bar**: Filter repositories by platform (`All`, `GitLab`, `GitHub`, `Other`), toggle changed-only repositories, search by repo/branch/file path, and monitor total changes in Orca's status bar.
 
@@ -35,19 +37,20 @@ Orca's built-in Source Control sidebar targets a single Git repository per works
 ### Option 2: Install via Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.4.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.5.0 --json
 ```
 
 Orca will display the exact execution profile, capabilities, and an `--approve <fingerprint>` command. Review the requested permissions and re-run with the provided `--approve` flag to enable the plugin.
 
 ## Permissions Overview
 
-Multi SCM uses the `trusted-worker` execution profile to execute local `git` commands and optional AI agent CLIs. It requests only 4 capabilities:
+Multi SCM uses the `trusted-worker` execution profile to execute local `git` commands, optional `gh`/`glab` CLIs, and optional AI agent CLIs. It requests 5 capabilities:
 
 - `workspace:read`: Read active workspace paths and react to workspace switches.
-- `workspace:write`: Open changed files directly in Orca's editor (`editor.open`).
-- `storage:own`: Persist pinned repositories, collapsed states, and per-repository commit drafts.
+- `workspace:write`: Open changed files directly in Orca's editor (`editor.open`) and switch to existing linked worktrees (`workspace.open`).
+- `storage:own`: Persist pinned repositories, collapsed states, per-host non-secret metadata, and commit/MR drafts.
 - `settings:own`: Read and write the plugin's own settings.
+- `secrets:own`: Store optional per-host GitLab/GitHub Personal Access Tokens encrypted via OS keyring (never exposed to the panel or logged).
 
 See [Configuration and Permissions](docs/CONFIGURATION.md) for full details.
 

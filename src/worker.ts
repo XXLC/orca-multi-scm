@@ -1,35 +1,46 @@
 import * as path from 'node:path'
-import type { OrcaWorkerApi } from 'orca/worker'
+import type { OrcaWorkerApi, PanelRequestContext } from 'orca/worker'
 import {
   AGENT_EFFORT_LEVEL_RE,
   detectAvailableAgents,
   generateCommitMessage,
+  generateMrDraft,
+  generateMrReview,
   VALID_COMMIT_LANGUAGES,
   validateEffortLevel,
   validateModelName
 } from './commit-ai.ts'
+import { redactSecrets } from './exec.ts'
 import {
   applyStash,
+  checkoutMrBranch,
   commitChanges,
   createBranch,
   createStash,
   deleteBranch,
+  detectMrTemplates,
   discardFiles,
   discoverGitRepos,
   dropStash,
   fetchRepo,
+  getBranchCompareContext,
   getCommitDetail,
   getCommitDiffContext,
+  getDefaultBranchName,
   getFileDiff,
+  getGitSslCaInfo,
   getRepoSnapshot,
   GitCommandError,
   listBranches,
   listCommits,
+  listRepoRemotes,
   listStashes,
   normalizeFsPath,
   parseIgnoredDirs,
   pathKey,
+  pickHostingRemote,
   pullRepo,
+  pushBranchToRemote,
   pushRepo,
   resolveRepoRoot,
   runWithConcurrency,
@@ -40,6 +51,26 @@ import {
   unstageAll,
   unstageFiles
 } from './git.ts'
+import {
+  approveMergeRequest,
+  buildHostAuthStatus,
+  clearHostCaches,
+  createMergeRequest,
+  defaultApiBaseUrl,
+  fetchHostingMeta,
+  fetchNeedsReviewSummary,
+  getMergeRequestDetail,
+  listMergeRequests,
+  mergeMergeRequest,
+  normalizeHostKey,
+  postMergeRequestComment,
+  requestChangesMergeRequest,
+  resolveHostContext,
+  resolveMergeRequestDiscussion,
+  setMergeRequestState,
+  testHostConnection,
+  type ResolvedHostContext
+} from './hosting.ts'
 import type {
   ActionFeedback,
   CommitAgentId,
@@ -47,7 +78,12 @@ import type {
   CommitEffort,
   CommitLanguage,
   CommitStyle,
-  RepoSnapshot,
+  HostAuthConfig,
+  HostAuthMode,
+  HostAuthStatus,
+  HostingProvider,
+  HostsInfoResult,
+  RemoteInfo,
   ScmSettings,
   ScmUiState,
   ScmWorkspaceState,
@@ -56,6 +92,8 @@ import type {
 
 const STORAGE_PINNED_PREFIX = 'pinnedRepos:'
 const STORAGE_UI_STATE = 'uiState'
+const STORAGE_HOST_CONFIGS = 'hostAuthConfigs'
+const SECRET_HOST_TOKEN_PREFIX = 'hostToken:'
 
 const VALID_AGENTS = new Set<CommitAgentId>([
   'auto',
@@ -139,6 +177,69 @@ function extractAiConfig(settings: ScmSettings): CommitAiConfig {
     language: settings.commitLanguage,
     style: settings.commitStyle,
     extraPrompt: settings.commitExtraPrompt
+  }
+}
+
+async function readHostConfigs(orca: OrcaWorkerApi): Promise<Record<string, HostAuthConfig>> {
+  const raw = await orca.storage.get(STORAGE_HOST_CONFIGS).catch(() => null)
+  const result: Record<string, HostAuthConfig> = {}
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return result
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (!v || typeof v !== 'object' || Array.isArray(v)) continue
+    const obj = v as Record<string, unknown>
+    const host = normalizeHostKey(typeof obj.host === 'string' ? obj.host : k)
+    if (!host) continue
+    const provider: HostingProvider = obj.provider === 'github' ? 'github' : 'gitlab'
+    const authMode: HostAuthMode =
+      obj.authMode === 'cli' || obj.authMode === 'pat' ? obj.authMode : 'auto'
+    result[host] = {
+      host,
+      provider,
+      authMode,
+      apiBaseUrl: typeof obj.apiBaseUrl === 'string' ? obj.apiBaseUrl.trim() : '',
+      insecureTls: Boolean(obj.insecureTls),
+      caFilePath: typeof obj.caFilePath === 'string' ? obj.caFilePath.trim() : ''
+    }
+  }
+  return result
+}
+
+async function writeHostConfigs(
+  orca: OrcaWorkerApi,
+  configs: Record<string, HostAuthConfig>
+): Promise<void> {
+  await orca.storage.set(STORAGE_HOST_CONFIGS, configs)
+}
+
+function hostProviderOverridesFromConfigs(
+  configs: Record<string, HostAuthConfig>
+): Record<string, HostingProvider> {
+  const map: Record<string, HostingProvider> = {}
+  for (const [k, cfg] of Object.entries(configs)) {
+    map[k] = cfg.provider
+  }
+  return map
+}
+
+async function getSecretsProtectionStatus(
+  orca: OrcaWorkerApi
+): Promise<'os-keyring' | 'unavailable'> {
+  if (!orca.host.has('secrets.protection')) return 'os-keyring'
+  try {
+    const res = await orca.host.call('secrets.protection', {})
+    return res.status === 'unavailable' ? 'unavailable' : 'os-keyring'
+  } catch {
+    return 'unavailable'
+  }
+}
+
+async function readHostToken(orca: OrcaWorkerApi, host: string): Promise<string | null> {
+  const key = `${SECRET_HOST_TOKEN_PREFIX}${normalizeHostKey(host)}`
+  try {
+    const val = await orca.secrets.get(key)
+    return typeof val === 'string' && val.trim() ? val.trim() : null
+  } catch {
+    return null
   }
 }
 
@@ -247,10 +348,12 @@ async function scanWorkspaceState(
   orca: OrcaWorkerApi,
   options?: { forceRescan?: boolean }
 ): Promise<ScmWorkspaceState> {
-  const [settings, { workspace }] = await Promise.all([
+  const [settings, hostConfigs, { workspace }] = await Promise.all([
     readSettings(orca),
+    readHostConfigs(orca),
     resolveActiveWorkspace(orca)
   ])
+  const overrides = hostProviderOverridesFromConfigs(hostConfigs)
 
   const pinnedPaths = await readPinnedRepos(orca, workspace.path)
   const pinnedKeys = new Set(pinnedPaths.map((p) => pathKey(p)))
@@ -293,7 +396,7 @@ async function scanWorkspaceState(
   }
 
   const repos = await runWithConcurrency(combined, 6, (entry) =>
-    getRepoSnapshot(entry.path, workspace.path, entry.pinned)
+    getRepoSnapshot(entry.path, workspace.path, entry.pinned, overrides)
   )
 
   const totalChanges = repos.reduce((sum, r) => sum + r.totalChanges, 0)
@@ -317,11 +420,119 @@ async function buildSingleRepoResult(
   repoPath: string,
   message: string
 ): Promise<ActionFeedback> {
-  const { workspace } = await resolveActiveWorkspace(orca)
+  const [hostConfigs, { workspace }] = await Promise.all([
+    readHostConfigs(orca),
+    resolveActiveWorkspace(orca)
+  ])
   const pinnedPaths = await readPinnedRepos(orca, workspace.path)
   const pinned = pinnedPaths.some((p) => pathKey(p) === pathKey(repoPath))
-  const repo = await getRepoSnapshot(repoPath, workspace.path, pinned)
+  const repo = await getRepoSnapshot(
+    repoPath,
+    workspace.path,
+    pinned,
+    hostProviderOverridesFromConfigs(hostConfigs)
+  )
   return { ok: true, message, repo }
+}
+
+async function resolveRepoHostingContext(
+  orca: OrcaWorkerApi,
+  repoPath: string,
+  preferredRemoteName?: string
+): Promise<{ remote: RemoteInfo; ctx: ResolvedHostContext }> {
+  const hostConfigs = await readHostConfigs(orca)
+  const overrides = hostProviderOverridesFromConfigs(hostConfigs)
+  const remotes = await listRepoRemotes(repoPath, overrides)
+  const remote = pickHostingRemote(remotes, preferredRemoteName)
+  if (!remote || (remote.provider !== 'gitlab' && remote.provider !== 'github')) {
+    throw new GitCommandError(
+      'No GitLab or GitHub remote found for this repository. If you use self-hosted GitLab on a custom domain, map its host in Host Auth settings.'
+    )
+  }
+
+  const hostKey = normalizeHostKey(remote.host)
+  const savedCfg = hostConfigs[hostKey]
+  const config: HostAuthConfig = savedCfg ?? {
+    host: hostKey,
+    provider: remote.provider,
+    authMode: 'auto',
+    apiBaseUrl: '',
+    insecureTls: false,
+    caFilePath: ''
+  }
+
+  const [token, gitCa] = await Promise.all([
+    readHostToken(orca, hostKey),
+    getGitSslCaInfo(repoPath, `https://${hostKey}`)
+  ])
+
+  const ctx = await resolveHostContext({ config, token, gitCaFilePath: gitCa })
+  return { remote, ctx }
+}
+
+async function buildHostsInfo(
+  orca: OrcaWorkerApi,
+  options?: { refresh?: boolean }
+): Promise<HostsInfoResult> {
+  const [protectionStatus, savedConfigs, wsState] = await Promise.all([
+    getSecretsProtectionStatus(orca),
+    readHostConfigs(orca),
+    scanWorkspaceState(orca, { forceRescan: false })
+  ])
+
+  const hostRepos = new Map<string, { provider: HostingProvider; repos: Set<string>; sampleRepoPath: string }>()
+  for (const repo of wsState.repos) {
+    for (const remote of repo.remotes) {
+      if (!remote.host) continue
+      const hostKey = normalizeHostKey(remote.host)
+      const saved = savedConfigs[hostKey]
+      const provider: HostingProvider | null =
+        saved?.provider ??
+        (remote.provider === 'gitlab' || remote.provider === 'github' ? remote.provider : null)
+      if (!provider) continue
+      const entry = hostRepos.get(hostKey) ?? {
+        provider,
+        repos: new Set<string>(),
+        sampleRepoPath: repo.path
+      }
+      entry.repos.add(repo.name)
+      hostRepos.set(hostKey, entry)
+    }
+  }
+
+  for (const [hostKey, cfg] of Object.entries(savedConfigs)) {
+    if (!hostRepos.has(hostKey)) {
+      hostRepos.set(hostKey, { provider: cfg.provider, repos: new Set<string>(), sampleRepoPath: '' })
+    }
+  }
+
+  const hostKeys = Array.from(hostRepos.keys()).sort()
+  const statuses: HostAuthStatus[] = await Promise.all(
+    hostKeys.map(async (hostKey) => {
+      const info = hostRepos.get(hostKey)!
+      const cfg: HostAuthConfig = savedConfigs[hostKey] ?? {
+        host: hostKey,
+        provider: info.provider,
+        authMode: 'auto',
+        apiBaseUrl: '',
+        insecureTls: false,
+        caFilePath: ''
+      }
+      const [token, gitCa] = await Promise.all([
+        readHostToken(orca, hostKey),
+        info.sampleRepoPath ? getGitSslCaInfo(info.sampleRepoPath, `https://${hostKey}`) : Promise.resolve(null)
+      ])
+      const ctx = await resolveHostContext({
+        config: cfg,
+        token,
+        gitCaFilePath: gitCa,
+        forceRefreshCli: Boolean(options?.refresh)
+      })
+      return buildHostAuthStatus(ctx, Array.from(info.repos).sort())
+    })
+  )
+
+  return { protectionStatus, hosts: statuses }
 }
 
 async function readUiState(orca: OrcaWorkerApi): Promise<ScmUiState> {
@@ -340,7 +551,19 @@ async function readUiState(orca: OrcaWorkerApi): Promise<ScmUiState> {
         if (typeof v === 'string') drafts[k] = v
       }
     }
-    const out: ScmUiState = { collapsedRepos, drafts }
+    const mrDrafts: Record<string, { title: string; description: string }> = {}
+    if (obj.mrDrafts && typeof obj.mrDrafts === 'object' && !Array.isArray(obj.mrDrafts)) {
+      for (const [k, v] of Object.entries(obj.mrDrafts as Record<string, unknown>)) {
+        if (v && typeof v === 'object' && !Array.isArray(v)) {
+          const item = v as Record<string, unknown>
+          mrDrafts[k] = {
+            title: typeof item.title === 'string' ? item.title : '',
+            description: typeof item.description === 'string' ? item.description : ''
+          }
+        }
+      }
+    }
+    const out: ScmUiState = { collapsedRepos, drafts, mrDrafts }
     if (obj.viewMode === 'tree' || obj.viewMode === 'list') {
       out.viewMode = obj.viewMode
     }
@@ -350,9 +573,12 @@ async function readUiState(orca: OrcaWorkerApi): Promise<ScmUiState> {
     if (typeof obj.providerFilter === 'string') {
       out.providerFilter = obj.providerFilter as ScmUiState['providerFilter']
     }
+    if (typeof obj.diffWrap === 'boolean') {
+      out.diffWrap = obj.diffWrap
+    }
     return out
   }
-  return { collapsedRepos: {}, drafts: {} }
+  return { collapsedRepos: {}, drafts: {}, mrDrafts: {} }
 }
 
 function toStrictJson<T>(value: T): T {
@@ -368,7 +594,7 @@ function configureAutoRefresh(orca: OrcaWorkerApi, seconds: number): void {
         orca.panels.post('scm.stateUpdated', state)
       })
       .catch((err) => {
-        orca.log(`Auto-refresh error: ${err instanceof Error ? err.message : String(err)}`)
+        orca.log(`Auto-refresh error: ${redactSecrets(err instanceof Error ? err.message : String(err))}`)
       })
   }, seconds * 1000)
 }
@@ -382,17 +608,21 @@ export default function activate(orca: OrcaWorkerApi): void {
     return state
   }
 
-  void readSettings(orca).then((settings) => {
-    configureAutoRefresh(orca, settings.autoRefreshSeconds)
-    return broadcastRefresh(true)
-  }).catch(() => undefined)
+  void readSettings(orca)
+    .then((settings) => {
+      configureAutoRefresh(orca, settings.autoRefreshSeconds)
+      return broadcastRefresh(true)
+    })
+    .catch(() => undefined)
 
   orca.settings.onDidChange(() => {
     cachedDiscovery = null
-    void readSettings(orca).then((settings) => {
-      configureAutoRefresh(orca, settings.autoRefreshSeconds)
-      return broadcastRefresh(true)
-    }).catch(() => undefined)
+    void readSettings(orca)
+      .then((settings) => {
+        configureAutoRefresh(orca, settings.autoRefreshSeconds)
+        return broadcastRefresh(true)
+      })
+      .catch(() => undefined)
   })
 
   orca.events.on('workspace.changed', async () => {
@@ -423,7 +653,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         await fetchRepo(repo.path)
         fetched += 1
       } catch (err) {
-        failed.push(`${repo.name}: ${err instanceof Error ? err.message : String(err)}`)
+        failed.push(`${repo.name}: ${redactSecrets(err instanceof Error ? err.message : String(err))}`)
       }
     })
     await broadcastRefresh(false)
@@ -433,14 +663,26 @@ export default function activate(orca: OrcaWorkerApi): void {
     return `Fetched ${fetched} Git repositories successfully.`
   })
 
-  const handle: OrcaWorkerApi['panels']['handle'] = ((name: string, fn: (input: unknown, ctx: unknown) => unknown) => {
-    return (orca.panels.handle as (n: string, h: (i: unknown, c: unknown) => Promise<unknown>) => unknown)(
-      name,
-      async (input, ctx) => {
+  const handle: OrcaWorkerApi['panels']['handle'] = ((
+    name: string,
+    fn: (input: unknown, ctx: PanelRequestContext) => unknown
+  ) => {
+    return (
+      orca.panels.handle as (
+        n: string,
+        h: (i: unknown, c: PanelRequestContext) => Promise<unknown>
+      ) => unknown
+    )(name, async (input, ctx) => {
+      try {
         const result = await fn(input, ctx)
         return toStrictJson(result)
+      } catch (err) {
+        if (err instanceof Error) {
+          err.message = redactSecrets(err.message)
+        }
+        throw err
       }
-    )
+    })
   }) as OrcaWorkerApi['panels']['handle']
 
   handle('scm.getWorkspaceState', async (input) => {
@@ -448,11 +690,18 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handle('scm.refreshRepo', async ({ repoPath }) => {
-    const { workspace } = await resolveActiveWorkspace(orca)
+    const [hostConfigs, { workspace }] = await Promise.all([
+      readHostConfigs(orca),
+      resolveActiveWorkspace(orca)
+    ])
     const pinnedPaths = await readPinnedRepos(orca, workspace.path)
     const pinned = pinnedPaths.some((p) => pathKey(p) === pathKey(repoPath))
-    const snapshot = await getRepoSnapshot(repoPath, workspace.path, pinned)
-    return snapshot
+    return getRepoSnapshot(
+      repoPath,
+      workspace.path,
+      pinned,
+      hostProviderOverridesFromConfigs(hostConfigs)
+    )
   })
 
   handle('scm.pinRepo', async ({ repoPath }) => {
@@ -463,8 +712,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       await writePinnedRepos(orca, workspace.path, [...existing, resolved])
     }
     cachedDiscovery = null
-    const state = await broadcastRefresh(true)
-    return state
+    return broadcastRefresh(true)
   })
 
   handle('scm.unpinRepo', async ({ repoPath }) => {
@@ -474,8 +722,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const next = existing.filter((p) => pathKey(p) !== targetKey)
     await writePinnedRepos(orca, workspace.path, next)
     cachedDiscovery = null
-    const state = await broadcastRefresh(true)
-    return state
+    return broadcastRefresh(true)
   })
 
   handle('scm.stage', async ({ repoPath, paths }) => {
@@ -545,7 +792,7 @@ export default function activate(orca: OrcaWorkerApi): void {
         await fetchRepo(repo.path)
         fetched += 1
       } catch (err) {
-        failed.push(`${repo.name}: ${err instanceof Error ? err.message : String(err)}`)
+        failed.push(`${repo.name}: ${redactSecrets(err instanceof Error ? err.message : String(err))}`)
       }
     })
     const state = await broadcastRefresh(false)
@@ -590,6 +837,14 @@ export default function activate(orca: OrcaWorkerApi): void {
       opened: false,
       message: 'This file belongs to a pinned repository outside open Orca workspaces and cannot be opened via editor.open.'
     }
+  })
+
+  handle('scm.openWorktree', async ({ workspaceId }) => {
+    if (!orca.host.has('workspace.open')) {
+      return { opened: false, message: 'This Orca version does not support workspace.open.' }
+    }
+    await orca.host.call('workspace.open', { workspaceId })
+    return { opened: true }
   })
 
   handle('scm.branches.list', async ({ repoPath }) => {
@@ -692,7 +947,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     }
   })
 
-  handle('scm.ai.suggestCommit', async (input) => {
+  handle('scm.ai.suggestCommit', async (input, ctx) => {
     const settings = await readSettings(orca)
     const agent = input.agent && VALID_AGENTS.has(input.agent) ? input.agent : settings.commitAgent
     const model = input.model !== undefined ? input.model : settings.commitModel
@@ -711,11 +966,508 @@ export default function activate(orca: OrcaWorkerApi): void {
       clientLocale: input.clientLocale,
       style,
       extraPrompt: settings.commitExtraPrompt,
-      cwd: input.repoPath
+      cwd: input.repoPath,
+      signal: ctx?.signal
     })
   })
 
-  // Ensure GitCommandError stays recognized as a clean worker error.
+  // ---------------- Host Authentication & Provider Mapping ----------------
+
+  handle('scm.hosts.list', async (input) => {
+    return buildHostsInfo(orca, { refresh: Boolean(input?.refresh) })
+  })
+
+  handle('scm.hosts.save', async (input) => {
+    const hostKey = normalizeHostKey(input.host)
+    if (!hostKey) {
+      throw new GitCommandError('Host name cannot be empty.')
+    }
+    const provider: HostingProvider = input.provider === 'github' ? 'github' : 'gitlab'
+    const authMode: HostAuthMode =
+      input.authMode === 'cli' || input.authMode === 'pat' ? input.authMode : 'auto'
+
+    const apiBaseUrl = (input.apiBaseUrl || '').trim()
+    if (apiBaseUrl && !/^https?:\/\//i.test(apiBaseUrl)) {
+      throw new GitCommandError('API Base URL must start with https:// or http://')
+    }
+
+    const tokenInput = typeof input.token === 'string' ? input.token.trim() : ''
+    if (tokenInput) {
+      const protection = await getSecretsProtectionStatus(orca)
+      if (protection === 'unavailable') {
+        throw new GitCommandError(
+          'OS keyring encryption is unavailable on this system (secrets.protection = unavailable). Please authenticate via gh/glab CLI instead.'
+        )
+      }
+      await orca.secrets.set(`${SECRET_HOST_TOKEN_PREFIX}${hostKey}`, tokenInput)
+    }
+
+    const configs = await readHostConfigs(orca)
+    configs[hostKey] = {
+      host: hostKey,
+      provider,
+      authMode,
+      apiBaseUrl: apiBaseUrl === defaultApiBaseUrl(hostKey, provider) ? '' : apiBaseUrl,
+      insecureTls: Boolean(input.insecureTls),
+      caFilePath: (input.caFilePath || '').trim()
+    }
+    await writeHostConfigs(orca, configs)
+    clearHostCaches(hostKey)
+    await broadcastRefresh(false).catch(() => undefined)
+    return buildHostsInfo(orca, { refresh: true })
+  })
+
+  handle('scm.hosts.deleteToken', async ({ host }) => {
+    const hostKey = normalizeHostKey(host)
+    if (hostKey) {
+      await orca.secrets.delete(`${SECRET_HOST_TOKEN_PREFIX}${hostKey}`).catch(() => undefined)
+      clearHostCaches(hostKey)
+    }
+    return buildHostsInfo(orca, { refresh: true })
+  })
+
+  handle('scm.hosts.test', async ({ host }, ctx) => {
+    const hostKey = normalizeHostKey(host)
+    const configs = await readHostConfigs(orca)
+    const wsState = await scanWorkspaceState(orca, { forceRescan: false })
+    let inferredProvider: HostingProvider = 'gitlab'
+    let sampleRepoPath = ''
+    for (const repo of wsState.repos) {
+      for (const r of repo.remotes) {
+        if (normalizeHostKey(r.host) === hostKey) {
+          if (r.provider === 'github') inferredProvider = 'github'
+          sampleRepoPath = repo.path
+          break
+        }
+      }
+    }
+    const cfg: HostAuthConfig = configs[hostKey] ?? {
+      host: hostKey,
+      provider: inferredProvider,
+      authMode: 'auto',
+      apiBaseUrl: '',
+      insecureTls: false,
+      caFilePath: ''
+    }
+    const [token, gitCa] = await Promise.all([
+      readHostToken(orca, hostKey),
+      sampleRepoPath ? getGitSslCaInfo(sampleRepoPath, `https://${hostKey}`) : Promise.resolve(null)
+    ])
+    const hostCtx = await resolveHostContext({
+      config: cfg,
+      token,
+      gitCaFilePath: gitCa,
+      forceRefreshCli: true
+    })
+    return testHostConnection(hostCtx, ctx?.signal)
+  })
+
+  // ---------------- Merge Requests / Pull Requests ----------------
+
+  handle('scm.mr.list', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    return listMergeRequests(hostCtx, {
+      remoteName: remote.name,
+      repoSlug: remote.repoSlug,
+      state: input.state,
+      scope: input.scope,
+      assignee: input.assignee,
+      milestone: input.milestone,
+      search: input.search,
+      signal: ctx?.signal
+    })
+  })
+
+  handle('scm.mr.detail', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    return getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+  })
+
+  handle('scm.mr.meta', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const provider = remote.provider as HostingProvider
+    const [branchesList, defaultBranch, templates, hostingMeta] = await Promise.all([
+      listBranches(input.repoPath),
+      getDefaultBranchName(input.repoPath, remote.name),
+      detectMrTemplates(input.repoPath, provider),
+      fetchHostingMeta(hostCtx, { repoSlug: remote.repoSlug, signal: ctx?.signal })
+    ])
+
+    const currentBranch = branchesList.find((b) => b.isCurrent)?.shortName || defaultBranch
+    const sourceBranch = input.sourceBranch || currentBranch
+    const targetBranch = input.targetBranch || defaultBranch
+    const uniqueBranches = Array.from(new Set(branchesList.map((b) => b.shortName))).slice(0, 200)
+
+    const compare = await getBranchCompareContext(input.repoPath, {
+      targetBranch,
+      sourceBranch,
+      remoteName: remote.name,
+      maxDiffChars: 1_000
+    }).catch(() => ({
+      unpushedCommits: 0,
+      aheadOfTarget: 0,
+      fileCount: 0
+    }))
+
+    return {
+      provider,
+      host: remote.host,
+      remoteName: remote.name,
+      repoSlug: remote.repoSlug,
+      defaultBranch,
+      currentBranch,
+      branches: uniqueBranches,
+      unpushedCommits: compare.unpushedCommits,
+      aheadOfTarget: compare.aheadOfTarget,
+      changedFilesCount: compare.fileCount,
+      templates,
+      members: hostingMeta.members,
+      milestones: hostingMeta.milestones,
+      labels: hostingMeta.labels,
+      authMode: hostCtx.effectiveMode,
+      currentUser: hostingMeta.currentUser
+    }
+  })
+
+  handle('scm.mr.create', async (input, ctx) => {
+    if (!input.title?.trim()) {
+      throw new GitCommandError('Title cannot be empty.')
+    }
+    if (!input.sourceBranch?.trim() || !input.targetBranch?.trim()) {
+      throw new GitCommandError('Source and target branches are required.')
+    }
+    if (input.sourceBranch === input.targetBranch) {
+      throw new GitCommandError('Source branch and target branch must be different.')
+    }
+
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+
+    let pushed = false
+    if (input.pushBeforeCreate) {
+      await pushBranchToRemote(input.repoPath, remote.name, input.sourceBranch)
+      pushed = true
+    }
+
+    const mr = await createMergeRequest(hostCtx, {
+      repoSlug: remote.repoSlug,
+      input,
+      signal: ctx?.signal
+    })
+    clearHostCaches(remote.host)
+
+    return {
+      mr,
+      pushed,
+      message: `Created ${mr.displayId} (${mr.sourceBranch} -> ${mr.targetBranch}).`
+    }
+  })
+
+  handle('scm.mr.comment', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    await postMergeRequestComment(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      body: input.body,
+      discussionId: input.discussionId,
+      inline: input.inline,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    return { ok: true, message: 'Posted comment.', detail }
+  })
+
+  handle('scm.mr.resolveDiscussion', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    await resolveMergeRequestDiscussion(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      discussionId: input.discussionId,
+      resolved: input.resolved,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    return {
+      ok: true,
+      message: input.resolved ? 'Resolved discussion.' : 'Reopened discussion.',
+      detail
+    }
+  })
+
+  handle('scm.mr.approve', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const msg = await approveMergeRequest(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      revoke: Boolean(input.revoke),
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    clearHostCaches(remote.host)
+    return { ok: true, message: msg, detail }
+  })
+
+  handle('scm.mr.setState', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const msg = await setMergeRequestState(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      state: input.state,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    clearHostCaches(remote.host)
+    return { ok: true, message: msg, detail }
+  })
+
+  handle('scm.mr.requestChanges', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const msg = await requestChangesMergeRequest(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      body: input.body,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    return { ok: true, message: msg, detail }
+  })
+
+  handle('scm.mr.merge', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const preDetail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    const msg = await mergeMergeRequest(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      strategy: input.strategy,
+      deleteSourceBranch: input.deleteSourceBranch,
+      expectedHeadSha: input.expectedHeadSha || preDetail.headSha,
+      sourceBranch: preDetail.sourceBranch,
+      isCrossFork: preDetail.isCrossFork,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    clearHostCaches(remote.host)
+    return { ok: true, message: msg, detail }
+  })
+
+  handle('scm.mr.setState', async (input, ctx) => {
+    const { remote, ctx: hostCtx } = await resolveRepoHostingContext(
+      orca,
+      input.repoPath,
+      input.remoteName
+    )
+    const msg = await setMergeRequestState(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      state: input.state,
+      signal: ctx?.signal
+    })
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    clearHostCaches(remote.host)
+    return { ok: true, message: msg, detail }
+  })
+
+  handle('scm.mr.checkout', async (input) => {
+    const { remote } = await resolveRepoHostingContext(orca, input.repoPath, input.remoteName)
+    const res = await checkoutMrBranch(input.repoPath, {
+      provider: remote.provider as HostingProvider,
+      remoteName: remote.name,
+      number: input.number,
+      sourceBranch: input.sourceBranch,
+      isCrossFork: input.isCrossFork,
+      stashFirst: Boolean(input.stashFirst)
+    })
+
+    let worktreeWorkspaceId: string | null = null
+    if (res.status === 'used_in_worktree' && res.worktreePath) {
+      const { allWorkspaces } = await resolveActiveWorkspace(orca)
+      const wtKey = pathKey(res.worktreePath)
+      const matchedWs = allWorkspaces.find((w) => w.path && pathKey(w.path) === wtKey)
+      if (matchedWs) worktreeWorkspaceId = matchedWs.id
+    }
+
+    if (res.status === 'checked_out') {
+      const fb = await buildSingleRepoResult(orca, input.repoPath, res.message)
+      return {
+        ...res,
+        worktreeWorkspaceId,
+        repo: fb.repo
+      }
+    }
+
+    return {
+      ...res,
+      worktreeWorkspaceId
+    }
+  })
+
+  handle('scm.mr.needsReviewSummary', async (input, ctx) => {
+    const [wsState, hostConfigs] = await Promise.all([
+      scanWorkspaceState(orca, { forceRescan: false }),
+      readHostConfigs(orca)
+    ])
+
+    const hostContexts = new Map<string, ResolvedHostContext>()
+    const seenHosts = new Map<string, { provider: HostingProvider; sampleRepoPath: string }>()
+    for (const repo of wsState.repos) {
+      for (const remote of repo.remotes) {
+        if (remote.provider !== 'gitlab' && remote.provider !== 'github') continue
+        const hostKey = normalizeHostKey(remote.host)
+        if (!seenHosts.has(hostKey)) {
+          seenHosts.set(hostKey, { provider: remote.provider, sampleRepoPath: repo.path })
+        }
+      }
+    }
+
+    await Promise.all(
+      Array.from(seenHosts.entries()).map(async ([hostKey, info]) => {
+        const cfg: HostAuthConfig = hostConfigs[hostKey] ?? {
+          host: hostKey,
+          provider: info.provider,
+          authMode: 'auto',
+          apiBaseUrl: '',
+          insecureTls: false,
+          caFilePath: ''
+        }
+        const [token, gitCa] = await Promise.all([
+          readHostToken(orca, hostKey),
+          getGitSslCaInfo(info.sampleRepoPath, `https://${hostKey}`)
+        ])
+        const hCtx = await resolveHostContext({ config: cfg, token, gitCaFilePath: gitCa })
+        hostContexts.set(hostKey, hCtx)
+      })
+    )
+
+    return fetchNeedsReviewSummary({
+      repos: wsState.repos,
+      hostContexts,
+      refresh: Boolean(input?.refresh),
+      signal: ctx?.signal
+    })
+  })
+
+  handle('scm.ai.draftMr', async (input, ctx) => {
+    const [settings, { remote }] = await Promise.all([
+      readSettings(orca),
+      resolveRepoHostingContext(orca, input.repoPath, input.remoteName)
+    ])
+    const compare = await getBranchCompareContext(input.repoPath, {
+      targetBranch: input.targetBranch,
+      sourceBranch: input.sourceBranch,
+      remoteName: remote.name
+    })
+    return generateMrDraft({
+      agent: settings.commitAgent,
+      model: settings.commitModel,
+      effort: settings.commitEffort,
+      context: compare,
+      templateContent: input.templateContent,
+      language: settings.commitLanguage,
+      clientLocale: input.clientLocale,
+      extraPrompt: settings.commitExtraPrompt,
+      cwd: input.repoPath,
+      signal: ctx?.signal
+    })
+  })
+
+  handle('scm.ai.reviewMr', async (input, ctx) => {
+    const [settings, { remote, ctx: hostCtx }] = await Promise.all([
+      readSettings(orca),
+      resolveRepoHostingContext(orca, input.repoPath, input.remoteName)
+    ])
+    const detail = await getMergeRequestDetail(hostCtx, {
+      repoSlug: remote.repoSlug,
+      number: input.number,
+      signal: ctx?.signal
+    })
+    return generateMrReview({
+      agent: settings.commitAgent,
+      model: settings.commitModel,
+      effort: settings.commitEffort,
+      detail,
+      language: settings.commitLanguage,
+      clientLocale: input.clientLocale,
+      extraPrompt: settings.commitExtraPrompt,
+      cwd: input.repoPath,
+      signal: ctx?.signal
+    })
+  })
+
   void GitCommandError
 }
 

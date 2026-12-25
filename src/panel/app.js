@@ -1,9 +1,11 @@
 import { resolveUiLanguage, t } from './i18n.js'
+import { createMrController, getHostingRemotes } from './mr-ui.js'
 import {
   buildFileTree,
   createSvgIcon,
   filterBranches,
   filterRepos,
+  pluginRequest,
   providerLabel,
   splitFilePath
 } from './tree.js'
@@ -38,10 +40,20 @@ const el = {
   btnFetchAll: document.getElementById('btn-fetch-all'),
   btnViewMode: document.getElementById('btn-view-mode'),
   btnOnlyChanged: document.getElementById('btn-only-changed'),
+  btnHostAuth: document.getElementById('btn-host-auth'),
   btnAiConfig: document.getElementById('btn-ai-config'),
   btnPinRepo: document.getElementById('btn-pin-repo'),
   searchInput: document.getElementById('search-input'),
   providerTabs: document.getElementById('provider-tabs'),
+  chipNeedsReview: document.getElementById('chip-needs-review'),
+  mrOverlay: document.getElementById('mr-overlay'),
+  mrOverlayShell: document.getElementById('mr-overlay-shell'),
+  hostsModal: document.getElementById('hosts-modal'),
+  hostsModalTitle: document.getElementById('hosts-modal-title'),
+  hostsModalClose: document.getElementById('hosts-modal-close'),
+  hostsModalBody: document.getElementById('hosts-modal-body'),
+  hostsRefresh: document.getElementById('hosts-refresh'),
+  hostsDone: document.getElementById('hosts-done'),
   confirmBar: document.getElementById('confirm-bar'),
   confirmText: document.getElementById('confirm-text'),
   confirmOk: document.getElementById('confirm-ok'),
@@ -131,6 +143,8 @@ function applyStaticTranslations() {
   el.btnFetchAll.setAttribute('aria-label', tr('tipFetchAll'))
   el.btnAiConfig.title = tr('tipSettings')
   el.btnAiConfig.setAttribute('aria-label', tr('tipSettings'))
+  el.btnHostAuth.title = tr('tipHostAuth')
+  el.btnHostAuth.setAttribute('aria-label', tr('tipHostAuth'))
   el.btnPinRepo.title = tr('tipPinRepo')
   el.btnPinRepo.setAttribute('aria-label', tr('tipPinRepo'))
 
@@ -139,6 +153,11 @@ function applyStaticTranslations() {
   const otherChip = el.providerTabs.querySelector('[data-provider="git"]')
   if (allChip) allChip.textContent = tr('filterAll')
   if (otherChip) otherChip.textContent = tr('filterOther')
+  if (el.chipNeedsReview) {
+    const nrCount = mrUi ? mrUi.getNeedsReviewTotalCount() : null
+    el.chipNeedsReview.textContent =
+      nrCount !== null ? tr('filterNeedsReviewCount', { count: nrCount }) : tr('filterNeedsReview')
+  }
 
   el.confirmOk.textContent = tr('confirm')
   el.confirmCancel.textContent = tr('cancel')
@@ -225,7 +244,7 @@ function hideConfirm() {
 function scheduleSaveUiState() {
   if (state.saveUiTimer) clearTimeout(state.saveUiTimer)
   state.saveUiTimer = setTimeout(() => {
-    void orca.plugin.request('scm.uiState.save', state.uiState).catch(() => undefined)
+    void pluginRequest('scm.uiState.save', state.uiState).catch(() => undefined)
   }, 300)
 }
 
@@ -254,6 +273,27 @@ function updateSingleRepo(nextRepo) {
   render()
 }
 
+function invalidateRepoRefsCache(repoId) {
+  const existing = state.tabData.get(repoId)
+  if (!existing) return
+  const next = { ...existing }
+  delete next.branches
+  delete next.commits
+  state.tabData.set(repoId, next)
+}
+
+function reloadActiveRefTabs() {
+  const repos = state.workspaceState?.repos || []
+  for (const repo of repos) {
+    invalidateRepoRefsCache(repo.id)
+    if (!isRepoExpanded(repo)) continue
+    const tab = state.activeTabs.get(repo.id) || 'changes'
+    if (tab === 'branches' || tab === 'commits') {
+      void loadTabData(repo, tab, true)
+    }
+  }
+}
+
 async function runRepoAction(repo, fn, options = {}) {
   if (state.busyRepos.has(repo.id)) return
   state.busyRepos.add(repo.id)
@@ -266,8 +306,12 @@ async function runRepoAction(repo, fn, options = {}) {
     if (res && res.message && !options.silent) {
       showToast(`${repo.name}: ${res.message}`, 'success')
     }
-    if (options.reloadTab) {
-      await loadTabData(repo, state.activeTabs.get(repo.id) || 'changes', true)
+    if (options.invalidateRefs) {
+      invalidateRepoRefsCache(repo.id)
+    }
+    const curTab = state.activeTabs.get(repo.id) || 'changes'
+    if (options.reloadTab || (options.invalidateRefs && (curTab === 'branches' || curTab === 'commits'))) {
+      await loadTabData(res?.repo || repo, curTab, true)
     }
   } catch (err) {
     const msg = err && err.message ? err.message : String(err)
@@ -282,7 +326,7 @@ async function loadWorkspaceState(forceRescan = false) {
   state.loading = true
   renderTopbar()
   try {
-    const ws = await orca.plugin.request('scm.getWorkspaceState', { forceRescan }, { timeoutMs: 60000 })
+    const ws = await pluginRequest('scm.getWorkspaceState', { forceRescan }, { timeoutMs: 60000 })
     state.workspaceState = ws
     if (!state.uiState.viewMode) {
       state.uiState.viewMode = ws.settings.defaultViewMode || 'list'
@@ -298,6 +342,10 @@ async function loadWorkspaceState(forceRescan = false) {
 
 async function loadTabData(repo, tab, force = false) {
   if (tab === 'changes') return
+  if (tab === 'mrs') {
+    await mrUi.loadMrsForRepo(repo, force)
+    return
+  }
   const existing = state.tabData.get(repo.id) || {}
   const loadingTabs = { ...(existing.loadingTabs || {}) }
   const errorTabs = { ...(existing.errorTabs || {}) }
@@ -315,7 +363,7 @@ async function loadTabData(repo, tab, force = false) {
 
   try {
     if (tab === 'branches') {
-      const res = await orca.plugin.request('scm.branches.list', { repoPath: repo.path })
+      const res = await pluginRequest('scm.branches.list', { repoPath: repo.path })
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -323,7 +371,7 @@ async function loadTabData(repo, tab, force = false) {
         loadingTabs: { ...(cur.loadingTabs || {}), branches: false }
       })
     } else if (tab === 'stashes') {
-      const res = await orca.plugin.request('scm.stashes.list', { repoPath: repo.path })
+      const res = await pluginRequest('scm.stashes.list', { repoPath: repo.path })
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -331,7 +379,7 @@ async function loadTabData(repo, tab, force = false) {
         loadingTabs: { ...(cur.loadingTabs || {}), stashes: false }
       })
     } else if (tab === 'commits') {
-      const res = await orca.plugin.request('scm.commits.list', { repoPath: repo.path, limit: 30 })
+      const res = await pluginRequest('scm.commits.list', { repoPath: repo.path, limit: 30 })
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -366,7 +414,7 @@ async function openExternalUrl(url) {
 
 async function openFileInOrca(repo, filePath) {
   try {
-    const res = await orca.plugin.request('scm.openFile', { repoPath: repo.path, filePath })
+    const res = await pluginRequest('scm.openFile', { repoPath: repo.path, filePath })
     if (!res.opened && res.message) {
       showToast(res.message, 'warning', 5000)
     }
@@ -424,8 +472,8 @@ async function openFileDiff(repo, file) {
   stageToggleBtn.addEventListener('click', async () => {
     await runRepoAction(repo, () =>
       staged
-        ? orca.plugin.request('scm.unstage', { repoPath: repo.path, paths: [file.path] })
-        : orca.plugin.request('scm.stage', { repoPath: repo.path, paths: [file.path] })
+        ? pluginRequest('scm.unstage', { repoPath: repo.path, paths: [file.path] })
+        : pluginRequest('scm.stage', { repoPath: repo.path, paths: [file.path] })
     )
     closeDiffOverlay()
   })
@@ -434,7 +482,7 @@ async function openFileDiff(repo, file) {
   el.diffActions.append(openEditorBtn, stageToggleBtn, closeBtn)
 
   try {
-    const diff = await orca.plugin.request('scm.diff', {
+    const diff = await pluginRequest('scm.diff', {
       repoPath: repo.path,
       filePath: file.path,
       staged,
@@ -465,7 +513,7 @@ async function openCommitDetail(repo, commit) {
   el.diffActions.appendChild(makeIconBtn('close', tr('close'), closeDiffOverlay))
 
   try {
-    const detail = await orca.plugin.request('scm.commits.detail', {
+    const detail = await pluginRequest('scm.commits.detail', {
       repoPath: repo.path,
       hash: commit.hash
     })
@@ -521,6 +569,11 @@ function renderTopbar() {
   for (const chip of chips) {
     chip.classList.toggle('active', chip.dataset.provider === (state.uiState.providerFilter || 'all'))
   }
+  if (el.chipNeedsReview && mrUi) {
+    const nrCount = mrUi.getNeedsReviewTotalCount()
+    el.chipNeedsReview.textContent =
+      nrCount !== null ? tr('filterNeedsReviewCount', { count: nrCount }) : tr('filterNeedsReview')
+  }
 }
 
 function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
@@ -545,7 +598,7 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
   if (file.section === 'staged') {
     actions.appendChild(
       makeIconBtn('minus', tr('tipUnstage'), () =>
-        runRepoAction(repo, () => orca.plugin.request('scm.unstage', { repoPath: repo.path, paths: [file.path] }), {
+        runRepoAction(repo, () => pluginRequest('scm.unstage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
       )
@@ -559,7 +612,7 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
             : tr('confirmDiscardFile', { file: file.path, repo: repo.name })
         askConfirm(prompt, () =>
           runRepoAction(repo, () =>
-            orca.plugin.request('scm.discard', {
+            pluginRequest('scm.discard', {
               repoPath: repo.path,
               entries: [{ path: file.path, untracked: file.section === 'untracked' }]
             })
@@ -569,7 +622,7 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
     )
     actions.appendChild(
       makeIconBtn('plus', tr('tipStage'), () =>
-        runRepoAction(repo, () => orca.plugin.request('scm.stage', { repoPath: repo.path, paths: [file.path] }), {
+        runRepoAction(repo, () => pluginRequest('scm.stage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
       )
@@ -677,9 +730,9 @@ function renderChangesTab(repo) {
     const needAutoStage = repo.staged.length === 0 && repo.unstaged.length + repo.untracked.length > 0 && !amendChecked
     await runRepoAction(repo, async () => {
       if (needAutoStage) {
-        await orca.plugin.request('scm.stageAll', { repoPath: repo.path })
+        await pluginRequest('scm.stageAll', { repoPath: repo.path })
       }
-      const res = await orca.plugin.request('scm.commit', {
+      const res = await pluginRequest('scm.commit', {
         repoPath: repo.path,
         message: msg,
         amend: amendChecked,
@@ -688,6 +741,9 @@ function renderChangesTab(repo) {
       state.uiState.drafts[repo.id] = ''
       state.amendByRepo.set(repo.id, false)
       scheduleSaveUiState()
+      if (pushAfter && getHostingRemotes(repo).length > 0 && !mrUi.getCurrentBranchMrBadge(repo)) {
+        showToast(tr('mrPushSuggestToast', { repo: repo.name, branch: repo.branch }), 'success', 5500)
+      }
       return res
     })
   }
@@ -736,7 +792,7 @@ function renderChangesTab(repo) {
 
   const stagedSection = renderFileSection(repo, tr('sectionStaged'), repo.staged, [
     makeIconBtn('minus', tr('tipUnstageAll'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.unstageAll', { repoPath: repo.path }))
+      runRepoAction(repo, () => pluginRequest('scm.unstageAll', { repoPath: repo.path }))
     )
   ])
   if (stagedSection) panel.appendChild(stagedSection)
@@ -746,7 +802,7 @@ function renderChangesTab(repo) {
     makeIconBtn('undo', tr('tipDiscardAll'), () => {
       askConfirm(tr('confirmDiscardAll', { count: workingFiles.length, repo: repo.name }), () =>
         runRepoAction(repo, () =>
-          orca.plugin.request('scm.discard', {
+          pluginRequest('scm.discard', {
             repoPath: repo.path,
             entries: workingFiles.map((f) => ({ path: f.path, untracked: f.section === 'untracked' }))
           })
@@ -754,7 +810,7 @@ function renderChangesTab(repo) {
       )
     }),
     makeIconBtn('plus', tr('tipStageAll'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.stageAll', { repoPath: repo.path }))
+      runRepoAction(repo, () => pluginRequest('scm.stageAll', { repoPath: repo.path }))
     )
   ])
   if (changesSection) panel.appendChild(changesSection)
@@ -778,7 +834,7 @@ function renderBranchesTab(repo) {
     if (!name) return
     void runRepoAction(
       repo,
-      () => orca.plugin.request('scm.branches.create', { repoPath: repo.path, name }),
+      () => pluginRequest('scm.branches.create', { repoPath: repo.path, name }),
       { reloadTab: true }
     )
     input.value = ''
@@ -790,7 +846,16 @@ function renderBranchesTab(repo) {
   form.append(input, createBtn)
   panel.appendChild(form)
 
-  if (repo.newMrUrl) {
+  if (getHostingRemotes(repo).length > 0) {
+    const mrBtn = makeEl(
+      'button',
+      'btn btn-ghost btn-xs',
+      repo.primaryProvider === 'gitlab' ? tr('mrCreateBtn') : tr('prCreateBtn')
+    )
+    mrBtn.type = 'button'
+    mrBtn.addEventListener('click', () => void mrUi.openCreateMrOverlay(repo))
+    panel.appendChild(mrBtn)
+  } else if (repo.newMrUrl) {
     const mrBtn = makeEl(
       'button',
       'btn btn-ghost btn-xs',
@@ -860,7 +925,7 @@ function renderBranchesTab(repo) {
         swBtn.addEventListener('click', () =>
           void runRepoAction(
             repo,
-            () => orca.plugin.request('scm.branches.switch', { repoPath: repo.path, name: b.name, isRemote: b.isRemote }),
+            () => pluginRequest('scm.branches.switch', { repoPath: repo.path, name: b.name, isRemote: b.isRemote }),
             { reloadTab: true }
           )
         )
@@ -872,7 +937,7 @@ function renderBranchesTab(repo) {
               askConfirm(tr('confirmDeleteBranch', { name: b.name, repo: repo.name }), () =>
                 runRepoAction(
                   repo,
-                  () => orca.plugin.request('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
+                  () => pluginRequest('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
                   { reloadTab: true }
                 )
               )
@@ -918,7 +983,7 @@ function renderStashesTab(repo) {
     void runRepoAction(
       repo,
       () =>
-        orca.plugin.request('scm.stashes.create', {
+        pluginRequest('scm.stashes.create', {
           repoPath: repo.path,
           message: input.value.trim() || undefined,
           includeUntracked: true
@@ -961,7 +1026,7 @@ function renderStashesTab(repo) {
     popBtn.addEventListener('click', () =>
       void runRepoAction(
         repo,
-        () => orca.plugin.request('scm.stashes.apply', { repoPath: repo.path, ref: s.ref, pop: true }),
+        () => pluginRequest('scm.stashes.apply', { repoPath: repo.path, ref: s.ref, pop: true }),
         { reloadTab: true }
       )
     )
@@ -970,7 +1035,7 @@ function renderStashesTab(repo) {
     applyBtn.addEventListener('click', () =>
       void runRepoAction(
         repo,
-        () => orca.plugin.request('scm.stashes.apply', { repoPath: repo.path, ref: s.ref, pop: false }),
+        () => pluginRequest('scm.stashes.apply', { repoPath: repo.path, ref: s.ref, pop: false }),
         { reloadTab: true }
       )
     )
@@ -981,7 +1046,7 @@ function renderStashesTab(repo) {
         askConfirm(tr('confirmDropStash', { ref: s.ref, repo: repo.name }), () =>
           runRepoAction(
             repo,
-            () => orca.plugin.request('scm.stashes.drop', { repoPath: repo.path, ref: s.ref }),
+            () => pluginRequest('scm.stashes.drop', { repoPath: repo.path, ref: s.ref }),
             { reloadTab: true }
           )
         )
@@ -1108,6 +1173,22 @@ function renderRepoCard(repo) {
   })
   badges.appendChild(branchBtn)
 
+  const branchMr = mrUi.getCurrentBranchMrBadge(repo)
+  if (branchMr) {
+    const mrBadge = makeEl(
+      'button',
+      'branch-mr-pill mono',
+      `${branchMr.displayId}${branchMr.ciStatus && branchMr.ciStatus !== 'none' ? ` ${branchMr.ciStatus}` : ''}`
+    )
+    mrBadge.type = 'button'
+    mrBadge.title = branchMr.title
+    mrBadge.addEventListener('click', (e) => {
+      e.stopPropagation()
+      void mrUi.openReviewMrOverlay(repo, branchMr.number, { remoteName: branchMr.remoteName })
+    })
+    badges.appendChild(mrBadge)
+  }
+
   if (repo.ahead > 0 || repo.behind > 0) {
     const abText = [
       repo.behind > 0 ? tr('pullCount', { count: repo.behind }) : '',
@@ -1128,31 +1209,53 @@ function renderRepoCard(repo) {
     makeIconBtn('refresh', tr('tipRefreshRepo'), () =>
       runRepoAction(
         repo,
-        async () => ({ ok: true, message: '', repo: await orca.plugin.request('scm.refreshRepo', { repoPath: repo.path }) }),
-        { silent: true, reloadTab: activeTab !== 'changes' }
+        async () => ({ ok: true, message: '', repo: await pluginRequest('scm.refreshRepo', { repoPath: repo.path }) }),
+        { silent: true, reloadTab: activeTab !== 'changes', invalidateRefs: true }
       )
     )
   )
   actions.appendChild(
     makeIconBtn('fetch', tr('tipFetchRepo'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.fetch', { repoPath: repo.path }))
+      runRepoAction(repo, () => pluginRequest('scm.fetch', { repoPath: repo.path }), {
+        invalidateRefs: true
+      })
     )
   )
   actions.appendChild(
     makeIconBtn('pull', tr('tipPullRepo'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.pull', { repoPath: repo.path }))
+      runRepoAction(repo, () => pluginRequest('scm.pull', { repoPath: repo.path }), {
+        invalidateRefs: true
+      })
     )
   )
   actions.appendChild(
-    makeIconBtn('push', repo.upstream ? tr('tipPushRepo') : tr('tipPushUpstream'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.push', { repoPath: repo.path, setUpstream: !repo.upstream }))
-    )
+    makeIconBtn('push', repo.upstream ? tr('tipPushRepo') : tr('tipPushUpstream'), async () => {
+      await runRepoAction(
+        repo,
+        () => pluginRequest('scm.push', { repoPath: repo.path, setUpstream: !repo.upstream }),
+        { invalidateRefs: true }
+      )
+      if (getHostingRemotes(repo).length > 0 && !mrUi.getCurrentBranchMrBadge(repo)) {
+        showToast(tr('mrPushSuggestToast', { repo: repo.name, branch: repo.branch }), 'success', 5500)
+      }
+    })
   )
   actions.appendChild(
     makeIconBtn('sync', tr('tipSyncRepo'), () =>
-      runRepoAction(repo, () => orca.plugin.request('scm.sync', { repoPath: repo.path }))
+      runRepoAction(repo, () => pluginRequest('scm.sync', { repoPath: repo.path }), {
+        invalidateRefs: true
+      })
     )
   )
+  if (getHostingRemotes(repo).length > 0) {
+    actions.appendChild(
+      makeIconBtn(
+        'pr',
+        repo.primaryProvider === 'gitlab' ? tr('mrCreateQuick') : tr('prCreateQuick'),
+        () => mrUi.openCreateMrOverlay(repo)
+      )
+    )
+  }
   if (repo.webUrl) {
     actions.appendChild(
       makeIconBtn('external', tr('tipOpenWeb', { provider: providerLabel(repo.primaryProvider) }), () =>
@@ -1163,7 +1266,7 @@ function renderRepoCard(repo) {
   if (repo.pinned) {
     actions.appendChild(
       makeIconBtn('close', tr('tipUnpinRepo'), async () => {
-        const ws = await orca.plugin.request('scm.unpinRepo', { repoPath: repo.path })
+        const ws = await pluginRequest('scm.unpinRepo', { repoPath: repo.path })
         state.workspaceState = ws
         showToast(tr('unpinSuccess', { name: repo.name }), 'info')
         render()
@@ -1181,12 +1284,17 @@ function renderRepoCard(repo) {
   if (expanded) {
     const body = makeEl('div', 'repo-body')
     const tabs = makeEl('div', 'repo-tabs')
+    const hostingRemotes = getHostingRemotes(repo)
     const tabDefs = [
       { id: 'changes', label: tr('tabChanges', { count: repo.totalChanges }) },
       { id: 'branches', label: tr('tabBranches') },
       { id: 'stashes', label: tr('tabStash') },
       { id: 'commits', label: tr('tabHistory') }
     ]
+    if (hostingRemotes.length > 0) {
+      const hasGitLab = hostingRemotes.some((r) => r.provider === 'gitlab')
+      tabDefs.push({ id: 'mrs', label: hasGitLab ? tr('tabMrs') : tr('tabPrs') })
+    }
     for (const td of tabDefs) {
       const tBtn = makeEl('button', `repo-tab ${activeTab === td.id ? 'active' : ''}`.trim(), td.label)
       tBtn.type = 'button'
@@ -1210,6 +1318,8 @@ function renderRepoCard(repo) {
       body.appendChild(renderStashesTab(repo))
     } else if (activeTab === 'commits') {
       body.appendChild(renderCommitsTab(repo))
+    } else if (activeTab === 'mrs') {
+      body.appendChild(mrUi.renderMrsTab(repo))
     }
 
     card.appendChild(body)
@@ -1245,7 +1355,8 @@ function render() {
     query: state.searchQuery,
     onlyChanged: Boolean(state.uiState.onlyChanged),
     providerFilter: state.uiState.providerFilter || 'all',
-    showCleanRepos: ws.settings.showCleanRepos
+    showCleanRepos: ws.settings.showCleanRepos,
+    needsReviewRepoIds: mrUi.getNeedsReviewRepoIds()
   })
 
   if (visibleRepos.length === 0) {
@@ -1290,7 +1401,7 @@ async function submitPinRepo() {
   el.pinSubmit.disabled = true
   el.pinError.classList.add('hidden')
   try {
-    const ws = await orca.plugin.request('scm.pinRepo', { repoPath })
+    const ws = await pluginRequest('scm.pinRepo', { repoPath })
     state.workspaceState = ws
     closePinModal()
     showToast(tr('pinSuccess'), 'success')
@@ -1388,7 +1499,7 @@ function populateAiEffortOptions(agentId, modelId, currentEffort) {
 
 async function loadAiInfo(refreshModels = false) {
   try {
-    state.aiInfo = await orca.plugin.request('scm.ai.info', { refreshModels }, { timeoutMs: 15000 })
+    state.aiInfo = await pluginRequest('scm.ai.info', { refreshModels }, { timeoutMs: 15000 })
     applyStaticTranslations()
   } catch {
     // Keep existing aiInfo if unavailable
@@ -1480,7 +1591,7 @@ async function saveAiConfig() {
   el.aiSave.disabled = true
   el.aiError.classList.add('hidden')
   try {
-    state.aiInfo = await orca.plugin.request('scm.ai.saveConfig', {
+    state.aiInfo = await pluginRequest('scm.ai.saveConfig', {
       uiLanguage: el.aiUiLangSelect.value,
       agent: el.aiAgentSelect.value,
       model: el.aiModelInput.value.trim(),
@@ -1516,7 +1627,7 @@ async function suggestCommitForRepo(repo) {
   render()
   showToast(tr('aiGeneratingToast', { repo: repo.name, summary: getActiveAiSummary() }), 'info', 0)
   try {
-    const res = await orca.plugin.request(
+    const res = await pluginRequest(
       'scm.ai.suggestCommit',
       { repoPath: repo.path, clientLocale: getEffectiveCommitLocale() },
       { timeoutMs: 110000 }
@@ -1549,12 +1660,19 @@ function initStaticControls() {
   el.btnFetchAll.innerHTML = createSvgIcon('fetch')
   el.btnViewMode.innerHTML = createSvgIcon('list')
   el.btnOnlyChanged.innerHTML = createSvgIcon('filter')
+  el.btnHostAuth.innerHTML = createSvgIcon('lock')
   el.btnAiConfig.innerHTML = createSvgIcon('sparkle')
   el.btnPinRepo.innerHTML = createSvgIcon('pin')
   el.pinModalClose.innerHTML = createSvgIcon('close')
   el.aiModalClose.innerHTML = createSvgIcon('close')
+  el.hostsModalClose.innerHTML = createSvgIcon('close')
 
   applyStaticTranslations()
+
+  el.btnHostAuth.addEventListener('click', () => void mrUi.openHostsModal(false))
+  el.hostsModalClose.addEventListener('click', () => mrUi.closeHostsModal())
+  el.hostsDone.addEventListener('click', () => mrUi.closeHostsModal())
+  el.hostsRefresh.addEventListener('click', () => void mrUi.openHostsModal(true))
 
   el.btnAiConfig.addEventListener('click', () => void openAiModal())
   el.aiModalClose.addEventListener('click', closeAiModal)
@@ -1583,11 +1701,14 @@ function initStaticControls() {
     populateAiEffortOptions(el.aiAgentSelect.value, el.aiModelInput.value.trim(), el.aiEffortSelect.value)
   })
 
-  el.btnRefresh.addEventListener('click', () => void loadWorkspaceState(true))
+  el.btnRefresh.addEventListener('click', async () => {
+    await loadWorkspaceState(true)
+    reloadActiveRefTabs()
+  })
   el.btnFetchAll.addEventListener('click', async () => {
     showToast(tr('fetchAllStart'), 'info', 0)
     try {
-      const res = await orca.plugin.request('scm.fetchAll', undefined, { timeoutMs: 120000 })
+      const res = await pluginRequest('scm.fetchAll', undefined, { timeoutMs: 120000 })
       state.workspaceState = res.state
       if (res.failed.length > 0) {
         showToast(
@@ -1599,6 +1720,7 @@ function initStaticControls() {
         showToast(tr('fetchAllDone', { count: res.fetched }), 'success')
       }
       render()
+      reloadActiveRefTabs()
     } catch (err) {
       showToast(tr('fetchAllError', { error: err?.message || err }), 'error', 6000)
     }
@@ -1635,6 +1757,9 @@ function initStaticControls() {
     if (!target) return
     state.uiState.providerFilter = target.dataset.provider || 'all'
     scheduleSaveUiState()
+    if (state.uiState.providerFilter === 'needs-review') {
+      void mrUi.loadNeedsReviewSummary(true)
+    }
     render()
   })
 
@@ -1647,6 +1772,7 @@ function initStaticControls() {
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') {
+      if (mrUi.handleEscape()) return
       if (!el.diffOverlay.classList.contains('hidden')) closeDiffOverlay()
       else if (!el.aiModal.classList.contains('hidden')) closeAiModal()
       else if (!el.pinModal.classList.contains('hidden')) closePinModal()
@@ -1655,11 +1781,26 @@ function initStaticControls() {
   })
 }
 
+const mrUi = createMrController({
+  state,
+  el,
+  tr,
+  showToast,
+  askConfirm,
+  render,
+  scheduleSaveUiState,
+  openExternalUrl,
+  openFileInOrca,
+  updateSingleRepo,
+  getEffectiveCommitLocale,
+  loadWorkspaceState
+})
+
 async function bootstrap() {
   initStaticControls()
 
   try {
-    const savedUi = await orca.plugin.request('scm.uiState.get')
+    const savedUi = await pluginRequest('scm.uiState.get')
     if (savedUi && typeof savedUi === 'object') {
       state.uiState = { ...state.uiState, ...savedUi }
     }

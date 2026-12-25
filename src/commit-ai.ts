@@ -1,19 +1,31 @@
-import { spawn } from 'node:child_process'
 import * as fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { GitCommandError, type CommitDiffContext } from './git.ts'
+import {
+  execProcess,
+  findInPath,
+  isFileExecutable,
+  resolveCommandForSpawn,
+  type ResolvedCommand
+} from './exec.ts'
+import { GitCommandError, type BranchCompareContext, type CommitDiffContext } from './git.ts'
 import type {
   AgentOption,
+  AiMrDraftResult,
+  AiMrReviewResult,
+  AiReviewFinding,
   CommitAgentId,
   CommitEffort,
   CommitLanguage,
   CommitStyle,
   CommitSuggestionResult,
   EffortOption,
-  ModelOption
+  ModelOption,
+  MrDetail
 } from './protocol.ts'
+
+export { findInPath, resolveCommandForSpawn, type ResolvedCommand }
 
 export type ConcreteAgentId = Exclude<CommitAgentId, 'auto'>
 
@@ -143,156 +155,6 @@ const AGENT_DEFS: readonly {
 
 const CACHE_TTL_MS = 5 * 60_000
 let cachedAgentOptions: { fetchedAt: number; agents: AgentOption[] } | null = null
-
-export type ResolvedCommand = {
-  command: string
-  prefixArgs: string[]
-}
-
-async function isFileExecutable(filePath: string): Promise<boolean> {
-  try {
-    const stat = await fs.stat(filePath)
-    return stat.isFile()
-  } catch {
-    return false
-  }
-}
-
-export async function findInPath(cmdName: string): Promise<string | null> {
-  const envPath = process.env.PATH || process.env.Path || ''
-  const dirs = envPath.split(path.delimiter).filter(Boolean)
-
-  if (process.platform === 'win32') {
-    const exts = ['.exe', '.cmd', '.bat', '.com']
-    for (const dir of dirs) {
-      for (const ext of exts) {
-        const candidate = path.join(dir, `${cmdName}${ext}`)
-        if (await isFileExecutable(candidate)) return candidate
-      }
-    }
-    return null
-  }
-
-  for (const dir of dirs) {
-    const candidate = path.join(dir, cmdName)
-    if (await isFileExecutable(candidate)) return candidate
-  }
-  return null
-}
-
-/**
- * Resolves Windows npm .cmd shims directly to `node <script.js>` so arguments
- * with newlines/quotes never pass through cmd.exe escaping.
- */
-export async function resolveCommandForSpawn(cmdName: string): Promise<ResolvedCommand | null> {
-  const found = await findInPath(cmdName)
-  if (!found) return null
-
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(found)) {
-    try {
-      const content = await fs.readFile(found, 'utf8')
-      const match = /"%dp0%\\([^"]+\.js)"/i.exec(content)
-      if (match) {
-        const jsPath = path.resolve(path.dirname(found), match[1])
-        if (await isFileExecutable(jsPath)) {
-          const bundledNode = path.join(path.dirname(found), 'node.exe')
-          const nodeExe = (await isFileExecutable(bundledNode)) ? bundledNode : process.execPath
-          return { command: nodeExe, prefixArgs: [jsPath] }
-        }
-      }
-    } catch {
-      // Fall through to cmd.exe wrapper
-    }
-    return { command: process.env.ComSpec || 'cmd.exe', prefixArgs: ['/d', '/c', found] }
-  }
-
-  return { command: found, prefixArgs: [] }
-}
-
-function execProcess(
-  resolved: ResolvedCommand,
-  args: string[],
-  options: { cwd: string; stdin?: string; timeoutMs: number; stopOnOutput?: string }
-): Promise<{ stdout: string; stderr: string; exitCode: number }> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(resolved.command, [...resolved.prefixArgs, ...args], {
-      cwd: options.cwd,
-      windowsHide: true,
-      shell: false,
-      env: {
-        ...process.env,
-        NO_COLOR: '1',
-        FORCE_COLOR: '0'
-      }
-    })
-
-    const outChunks: Buffer[] = []
-    const errChunks: Buffer[] = []
-    let outBytes = 0
-    let errBytes = 0
-    let outTextSoFar = ''
-    const maxBytes = 2 * 1024 * 1024
-    let settled = false
-    let earlyStopped = false
-
-    const timer = setTimeout(() => {
-      if (settled) return
-      settled = true
-      child.kill()
-      reject(
-        new GitCommandError(
-          `Agent timed out after ${Math.round(options.timeoutMs / 1000)} seconds.`
-        )
-      )
-    }, options.timeoutMs)
-
-    child.stdout.on('data', (chunk: Buffer) => {
-      if (outBytes < maxBytes) {
-        outChunks.push(chunk)
-        outBytes += chunk.length
-      }
-      if (options.stopOnOutput && !earlyStopped) {
-        outTextSoFar += chunk.toString('utf8')
-        if (outTextSoFar.includes(options.stopOnOutput)) {
-          earlyStopped = true
-          child.kill()
-        }
-      }
-    })
-
-    child.stderr.on('data', (chunk: Buffer) => {
-      if (errBytes < maxBytes) {
-        errChunks.push(chunk)
-        errBytes += chunk.length
-      }
-    })
-
-    child.on('error', (err) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      reject(new GitCommandError(`Failed to start agent: ${err.message}`))
-    })
-
-    child.on('close', (code) => {
-      if (settled) return
-      settled = true
-      clearTimeout(timer)
-      resolve({
-        stdout: Buffer.concat(outChunks).toString('utf8'),
-        stderr: Buffer.concat(errChunks).toString('utf8'),
-        exitCode: earlyStopped ? 0 : (code ?? 1)
-      })
-    })
-
-    if (options.stdin !== undefined) {
-      child.stdin.write(options.stdin, 'utf8')
-    }
-    if (!options.stopOnOutput) {
-      child.stdin.end()
-    }
-  })
-}
 
 export function parseAgyModelsOutput(stdout: string): ModelOption[] {
   const models: ModelOption[] = []
@@ -845,18 +707,15 @@ export function resolveEffortForAgent(
   return normalized
 }
 
-export async function generateCommitMessage(params: {
+async function runAgentPrompt(params: {
   agent: CommitAgentId
   model: string
   effort?: CommitEffort
-  context: CommitDiffContext
-  language: CommitLanguage
-  clientLocale?: string
-  style: CommitStyle
-  extraPrompt?: string
+  prompt: string
   cwd: string
   timeoutMs?: number
-}): Promise<CommitSuggestionResult> {
+  signal?: AbortSignal
+}): Promise<{ rawOutput: string; agentUsed: ConcreteAgentId; modelUsed: string; effortUsed: string | null }> {
   const model = validateModelName(params.model || '')
   const timeoutMs = params.timeoutMs ?? 90_000
 
@@ -885,21 +744,14 @@ export async function generateCommitMessage(params: {
   const resolved = await resolveCommandForSpawn(def.command)
   if (!resolved) {
     throw new GitCommandError(
-      `Command "${def.command}" was not found in PATH. Install it or choose another agent in AI Commit Settings.`
+      `Command "${def.command}" was not found in PATH. Install it or choose another agent in AI Settings.`
     )
   }
 
   const effectiveEffort = resolveEffortForAgent(chosenId, params.effort)
-
-  const prompt = buildCommitPrompt({
-    context: params.context,
-    language: params.language,
-    clientLocale: params.clientLocale,
-    style: params.style,
-    extraPrompt: params.extraPrompt
-  })
-
+  const prompt = params.prompt
   let rawOutput = ''
+
   if (chosenId === 'claude') {
     const args = [
       '-p',
@@ -912,7 +764,12 @@ export async function generateCommitMessage(params: {
     ]
     if (model) args.push('--model', model)
     if (effectiveEffort) args.push('--effort', effectiveEffort)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, stdin: prompt, timeoutMs })
+    const res = await execProcess(resolved, args, {
+      cwd: params.cwd,
+      stdin: prompt,
+      timeoutMs,
+      signal: params.signal
+    })
     if (res.exitCode !== 0) {
       throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.exitCode}`)
     }
@@ -932,7 +789,12 @@ export async function generateCommitMessage(params: {
     if (effectiveEffort) args.push('-c', `model_reasoning_effort=${effectiveEffort}`)
     args.push('-')
     try {
-      const res = await execProcess(resolved, args, { cwd: params.cwd, stdin: prompt, timeoutMs })
+      const res = await execProcess(resolved, args, {
+        cwd: params.cwd,
+        stdin: prompt,
+        timeoutMs,
+        signal: params.signal
+      })
       const fileContent = await fs.readFile(outFile, 'utf8').catch(() => '')
       if (res.exitCode !== 0 && !fileContent.trim()) {
         throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codex exited with code ${res.exitCode}`)
@@ -946,7 +808,7 @@ export async function generateCommitMessage(params: {
     if (model) args.push('--model', model)
     if (effectiveEffort) args.push('--effort', effectiveEffort)
     args.push('--print', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
+    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
     if (res.exitCode !== 0) {
       throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `agy exited with code ${res.exitCode}`)
     }
@@ -955,7 +817,7 @@ export async function generateCommitMessage(params: {
     const args = ['exec', '--output-format', 'text']
     if (model) args.push('--model', model)
     args.push('--', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
+    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
     if (res.exitCode !== 0) {
       throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codewhale exited with code ${res.exitCode}`)
     }
@@ -964,7 +826,7 @@ export async function generateCommitMessage(params: {
     const args: string[] = []
     if (model) args.push('--model', model)
     args.push('-p', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
+    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
     if (res.exitCode !== 0) {
       throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `gemini exited with code ${res.exitCode}`)
     }
@@ -974,24 +836,314 @@ export async function generateCommitMessage(params: {
     if (model) args.push('--model', model)
     if (effectiveEffort) args.push('--variant', effectiveEffort)
     args.push(prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
+    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
     if (res.exitCode !== 0) {
       throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `opencode exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   }
 
-  const cleaned = sanitizeCommitMessage(rawOutput)
+  return {
+    rawOutput,
+    agentUsed: chosenId,
+    modelUsed: model || 'default',
+    effortUsed: effectiveEffort
+  }
+}
+
+export async function generateCommitMessage(params: {
+  agent: CommitAgentId
+  model: string
+  effort?: CommitEffort
+  context: CommitDiffContext
+  language: CommitLanguage
+  clientLocale?: string
+  style: CommitStyle
+  extraPrompt?: string
+  cwd: string
+  timeoutMs?: number
+  signal?: AbortSignal
+}): Promise<CommitSuggestionResult> {
+  const prompt = buildCommitPrompt({
+    context: params.context,
+    language: params.language,
+    clientLocale: params.clientLocale,
+    style: params.style,
+    extraPrompt: params.extraPrompt
+  })
+
+  const run = await runAgentPrompt({
+    agent: params.agent,
+    model: params.model,
+    effort: params.effort,
+    prompt,
+    cwd: params.cwd,
+    timeoutMs: params.timeoutMs,
+    signal: params.signal
+  })
+
+  const cleaned = sanitizeCommitMessage(run.rawOutput)
   if (!cleaned) {
-    throw new GitCommandError(`Agent ${chosenId} returned an empty commit message.`)
+    throw new GitCommandError(`Agent ${run.agentUsed} returned an empty commit message.`)
   }
 
   return {
     message: cleaned,
-    agentUsed: chosenId,
-    modelUsed: model || 'default',
-    effortUsed: effectiveEffort,
+    agentUsed: run.agentUsed,
+    modelUsed: run.modelUsed,
+    effortUsed: run.effortUsed,
     scope: params.context.scope,
     fileCount: params.context.fileCount
+  }
+}
+
+function extractJsonBlock(raw: string): unknown {
+  const cleaned = raw.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim()
+  const fenced = /```(?:json)?\s*\r?\n([\s\S]*?)\r?\n```/i.exec(cleaned)
+  const candidate = fenced ? fenced[1].trim() : cleaned
+  try {
+    return JSON.parse(candidate)
+  } catch {
+    const start = candidate.indexOf('{')
+    const end = candidate.lastIndexOf('}')
+    if (start >= 0 && end > start) {
+      try {
+        return JSON.parse(candidate.slice(start, end + 1))
+      } catch {
+        return null
+      }
+    }
+    return null
+  }
+}
+
+export function parseMrDraftOutput(raw: string, fallbackTitle: string): { title: string; description: string } {
+  const parsed = extractJsonBlock(raw)
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as { title?: unknown; description?: unknown }
+    const title = typeof obj.title === 'string' && obj.title.trim() ? obj.title.trim() : fallbackTitle
+    const description = typeof obj.description === 'string' ? obj.description.trim() : ''
+    if (title || description) {
+      return { title, description }
+    }
+  }
+  const clean = sanitizeCommitMessage(raw)
+  const lines = clean.split(/\r?\n/)
+  const firstLine = (lines.shift() || '').replace(/^#+\s*/, '').replace(/^title\s*:\s*/i, '').trim()
+  const rest = lines.join('\n').trim()
+  return {
+    title: firstLine || fallbackTitle,
+    description: rest
+  }
+}
+
+export function parseMrReviewOutput(raw: string): {
+  summary: string
+  findings: AiReviewFinding[]
+  rawFallback: string | null
+} {
+  const parsed = extractJsonBlock(raw)
+  if (parsed && typeof parsed === 'object') {
+    const obj = parsed as { summary?: unknown; findings?: unknown[] }
+    const summary = typeof obj.summary === 'string' ? obj.summary.trim() : ''
+    const rawFindings = Array.isArray(obj.findings) ? obj.findings : []
+    const findings: AiReviewFinding[] = []
+    for (const item of rawFindings) {
+      if (!item || typeof item !== 'object') continue
+      const f = item as {
+        severity?: unknown
+        file?: unknown
+        line?: unknown
+        newLine?: unknown
+        title?: unknown
+        body?: unknown
+        summary?: unknown
+      }
+      const sevRaw = String(f.severity || 'info').toLowerCase()
+      const severity: AiReviewFinding['severity'] =
+        sevRaw === 'high' || sevRaw === 'critical'
+          ? 'high'
+          : sevRaw === 'medium'
+            ? 'medium'
+            : sevRaw === 'low'
+              ? 'low'
+              : 'info'
+      const lineVal = typeof f.line === 'number' ? f.line : typeof f.newLine === 'number' ? f.newLine : null
+      const title = typeof f.title === 'string' ? f.title.trim() : typeof f.summary === 'string' ? f.summary.trim() : ''
+      const body = typeof f.body === 'string' ? f.body.trim() : title
+      if (!body) continue
+      findings.push({
+        severity,
+        file: typeof f.file === 'string' && f.file.trim() ? f.file.trim() : null,
+        line: lineVal && lineVal > 0 ? lineVal : null,
+        title: title || body.slice(0, 80),
+        body
+      })
+    }
+    if (summary || findings.length > 0) {
+      return {
+        summary: summary || (findings.length === 0 ? 'No significant issues found in this diff.' : `Found ${findings.length} review item(s).`),
+        findings,
+        rawFallback: null
+      }
+    }
+  }
+  const clean = raw.replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '').trim()
+  return {
+    summary: clean ? 'AI review completed (free-form output).' : 'No review output returned.',
+    findings: [],
+    rawFallback: clean || null
+  }
+}
+
+export async function generateMrDraft(params: {
+  agent: CommitAgentId
+  model: string
+  effort?: CommitEffort
+  context: BranchCompareContext
+  templateContent?: string
+  language: CommitLanguage
+  clientLocale?: string
+  extraPrompt?: string
+  cwd: string
+  signal?: AbortSignal
+}): Promise<AiMrDraftResult> {
+  const resolvedLang = resolveEffectiveLanguage(params.language, params.clientLocale)
+  const commitsBlock =
+    params.context.commitSubjects.length > 0
+      ? `Commits (${params.context.sourceBranch} vs ${params.context.targetBranch}):\n${params.context.commitSubjects.map((c) => `- ${c}`).join('\n')}`
+      : 'Commits: (no commit delta detected locally)'
+  const templateBlock = params.templateContent?.trim()
+    ? `Project MR/PR template (preserve its structure and fill in all relevant sections):\n${params.templateContent.trim()}`
+    : 'Write a concise markdown description with "## Summary", "## Changes", and "## Testing" sections.'
+  const extraBlock = params.extraPrompt?.trim()
+    ? `Additional team instructions:\n${params.extraPrompt.trim()}`
+    : ''
+
+  const prompt = [
+    'You are an assistant that writes accurate Merge Request / Pull Request titles and descriptions from actual Git commits and diffs.',
+    resolvedLang.instruction.replace(/commit message/gi, 'MR/PR title and description'),
+    'Return ONLY a single valid JSON object with two string fields: {"title": "...", "description": "..."}. Do not wrap in extra commentary and do not use emojis or decorative symbols.',
+    templateBlock,
+    extraBlock,
+    `Repository: ${params.context.repoName} | Source: ${params.context.sourceBranch} -> Target: ${params.context.targetBranch}`,
+    commitsBlock,
+    `Changed files (${params.context.fileCount}):\n${params.context.fileSummary}`,
+    `Diff:\n${params.context.diffText}`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  const run = await runAgentPrompt({
+    agent: params.agent,
+    model: params.model,
+    effort: params.effort,
+    prompt,
+    cwd: params.cwd,
+    timeoutMs: 110_000,
+    signal: params.signal
+  })
+
+  const fallbackTitle =
+    params.context.commitSubjects[0] || `Merge ${params.context.sourceBranch} into ${params.context.targetBranch}`
+  const parsed = parseMrDraftOutput(run.rawOutput, fallbackTitle)
+
+  return {
+    title: parsed.title,
+    description: parsed.description,
+    agentUsed: run.agentUsed,
+    modelUsed: run.modelUsed,
+    effortUsed: run.effortUsed,
+    commitCount: params.context.commitSubjects.length,
+    fileCount: params.context.fileCount
+  }
+}
+
+const REVIEW_LOCKFILES = new Set([
+  'package-lock.json',
+  'pnpm-lock.yaml',
+  'yarn.lock',
+  'bun.lock',
+  'bun.lockb',
+  'cargo.lock',
+  'go.sum',
+  'poetry.lock',
+  'composer.lock',
+  'gemfile.lock'
+])
+
+export async function generateMrReview(params: {
+  agent: CommitAgentId
+  model: string
+  effort?: CommitEffort
+  detail: MrDetail
+  language: CommitLanguage
+  clientLocale?: string
+  extraPrompt?: string
+  cwd: string
+  signal?: AbortSignal
+}): Promise<AiMrReviewResult> {
+  const resolvedLang = resolveEffectiveLanguage(params.language, params.clientLocale)
+  const diffChunks: string[] = []
+  let totalChars = 0
+  const maxChars = 18_000
+
+  for (const file of params.detail.files) {
+    if (file.binary) continue
+    if (REVIEW_LOCKFILES.has(path.basename(file.path).toLowerCase())) continue
+    if (totalChars >= maxChars) break
+
+    const renderedLines = file.lines
+      .filter((l) => l.type !== 'meta')
+      .map((l) => {
+        if (l.type === 'hunk') return l.text
+        const ln = l.newLine ?? l.oldLine ?? ''
+        const sign = l.type === 'add' ? '+' : l.type === 'del' ? '-' : ' '
+        return `[L${ln}] ${sign}${l.text}`
+      })
+      .join('\n')
+    const block = `### File: ${file.path} (+${file.additions}/-${file.deletions})\n${renderedLines}`
+    if (totalChars + block.length > maxChars) {
+      diffChunks.push(`${block.slice(0, Math.max(0, maxChars - totalChars))}\n... (truncated)`)
+      totalChars = maxChars
+      break
+    }
+    diffChunks.push(block)
+    totalChars += block.length
+  }
+
+  const prompt = [
+    'You are a senior code reviewer performing a focused, high-signal review of a Merge Request / Pull Request diff.',
+    resolvedLang.instruction.replace(/commit message/gi, 'code review summary and findings'),
+    'Focus on real bugs, logic/race conditions, security issues, error handling gaps, and API contract regressions. Skip trivial formatting nitpicks.',
+    'Return ONLY a single valid JSON object matching this exact schema:',
+    '{"summary": "short overall assessment", "findings": [{"severity": "high|medium|low|info", "file": "exact/file/path.ts", "line": 42, "title": "short title", "body": "clear explanation and suggested fix"}]}',
+    'Use the [L<number>] line numbers from the diff for "line" whenever a finding maps to a specific changed line. Do not use emojis or decorative symbols.',
+    params.extraPrompt?.trim() ? `Additional instructions:\n${params.extraPrompt.trim()}` : '',
+    `MR/PR: ${params.detail.displayId} ${params.detail.title} (${params.detail.sourceBranch} -> ${params.detail.targetBranch})`,
+    params.detail.description ? `Description:\n${params.detail.description.slice(0, 1500)}` : '',
+    `Diff:\n${diffChunks.join('\n\n') || '(No text diff available)'}`
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+
+  const run = await runAgentPrompt({
+    agent: params.agent,
+    model: params.model,
+    effort: params.effort,
+    prompt,
+    cwd: params.cwd,
+    timeoutMs: 120_000,
+    signal: params.signal
+  })
+
+  const parsed = parseMrReviewOutput(run.rawOutput)
+  return {
+    summary: parsed.summary,
+    findings: parsed.findings,
+    rawFallback: parsed.rawFallback,
+    agentUsed: run.agentUsed,
+    modelUsed: run.modelUsed,
+    effortUsed: run.effortUsed
   }
 }

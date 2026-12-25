@@ -64,3 +64,27 @@ Multi SCM can draft a commit message from your current diff using a local CLI ag
 3. Choose a **Model** from the preset dropdown (for `agy`, Multi SCM dynamically queries `agy models` to show your currently available models), leave empty to use the agent's default model, or type any custom model ID.
 4. Choose **Language** (`auto` to follow Orca's active UI locale, or explicitly select `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`), **Style** (`conventional`, `concise`, or `detailed`), and optional **Extra Instructions**, then click **Save Settings**.
 5. Inside a repository card with changes, click **AI Suggest**. Multi SCM prioritizes staged changes (falling back to working-tree changes if nothing is staged), skips large lockfile diffs, includes the last 5 commit subjects to match repository conventions, and writes the suggestion into the commit box for your review.
+
+## 7. Merge Requests (GitLab) and Pull Requests (GitHub)
+
+### Host Authentication
+
+Click the lock icon in the top toolbar to open **GitLab / GitHub Host Authentication**:
+
+- **CLI first**: If `glab` (for GitLab / self-hosted GitLab) or `gh` (for GitHub) is installed and logged in for a host, Multi SCM automatically uses `glab api` / `gh api` without requiring a separate token.
+- **Encrypted PAT fallback**: When a CLI is not installed or you prefer a token, store a per-host Personal Access Token encrypted via Orca's OS keyring (`secrets:own`). Tokens are never returned to the panel UI or written to logs.
+- **Self-hosted GitLab**: Map any custom domain (for example `git.example.org`), optionally specify a custom API base URL or Root CA PEM path, or enable per-host self-signed TLS only for that specific host.
+
+### Listing, Filtering, and Creating MRs / PRs
+
+- Open the **MRs** / **PRs** tab on any GitLab or GitHub repository card (or select a target remote when a repo has both `upstream` and `origin`).
+- Filter by state/scope (`Open`, `Review requested`, `Assigned`, `Created by me`, `Merged`), search query, **Assignee**, and **Milestone**, or click **Needs Review** in the topbar to find repositories with reviews waiting for you across the workspace.
+- Click **+ Create MR** / **+ Create PR** to choose source/target branches, auto-push unpushed commits, apply a local `.gitlab/merge_request_templates/` or `.github/pull_request_template.md` template, run **AI Draft Title & Description**, and set reviewers, assignees, milestone, labels, Draft, Squash, and Delete Source Branch options.
+
+### Reviewing, Commenting, Checking Out, and Merging
+
+- Click any MR/PR row (or the current-branch MR badge on the repo card) to open the **Review Overlay**.
+- **Overview**: Read the description, inspect reviewer approval status and CI checks, run **AI Review Diff** (click **Prefill Comment** on any finding to jump to that file and line with a pre-filled comment box for your review), post/reply/resolve discussions, or click **Copy Fix Context** on any thread to copy the file path, diff snippet, and comment for pasting into an Orca agent.
+- **Files**: Navigate files via the narrow-sidebar file dropdown and `<` / `>` buttons, toggle **Wrap**, open the file in Orca Editor, and click `+` on any diff line to post an inline comment.
+- **Checkout**: Click **Checkout** to fetch and switch to the MR/PR branch locally (handles cross-fork refs via `pull/<n>/head` or `refs/merge-requests/<iid>/head`, detects linked worktree conflicts, and offers one-click Stash & Checkout when the working tree is dirty).
+- **Actions**: Use **Open on Web**, **Approve** / **Revoke Approval**, **Request Changes**, and **Merge** (protected by an inline confirmation bar with merge strategy selection and `headSha` race-condition guard).

@@ -20,7 +20,9 @@ Thanh Source Control mặc định của Orca chỉ phục vụ một kho Git du
   - Tab **Nhánh** có ô tìm kiếm nhánh theo thời gian thực (lọc theo tên nhánh, remote, mã commit hoặc tiêu đề commit), chuyển nhánh cục bộ/remote, tạo nhánh mới và xóa nhánh cục bộ.
   - Tab **Stash** cho phép lưu, Pop, Apply và xóa stash.
   - Tab **Lịch sử** xem danh sách commit gần đây, xem chi tiết tệp thay đổi và diff của từng commit, hoặc mở commit trên trình duyệt.
-- **Gợi ý nội dung commit bằng AI**: Sinh nội dung commit trực tiếp từ diff đã stage (hoặc thay đổi thư mục làm việc) bằng CLI agent tùy chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model và mức reasoning effort theo chuẩn Orca (`none`, `low`, `medium`, `high`, `xhigh`, `max`), hỗ trợ cấu hình ngôn ngữ (`auto` tự theo ngôn ngữ giao diện Orca, đủ 11 ngôn ngữ tích hợp của Orca và Tiếng Việt), phong cách (`conventional`, `concise`, `detailed`) và hướng dẫn bổ sung.
+  - Tab **MRs / PRs** (GitLab, GitLab self-hosted và GitHub): lọc theo trạng thái, phạm vi, từ khóa, Assignee và Milestone; hiển thị huy hiệu MR/PR của nhánh hiện tại ngay trên thẻ kho; chip **Cần duyệt** gom truy vấn theo từng host; tạo MR/PR với tự nạp template cục bộ, tự động push commit chưa đẩy và **AI soạn tiêu đề & mô tả**; duyệt MR/PR trong overlay tối ưu khung hẹp có thanh chọn tệp, bật/tắt xuống dòng, bình luận inline theo dòng, Resolve/Reopen, **AI Review diff** kèm nút Điền bình luận, **Chép ngữ cảnh sửa**, **Checkout nhánh MR/PR** (an toàn đa worktree và cross-fork), **Mở trên trình duyệt**, Approve/Hủy duyệt, Yêu cầu sửa và Merge có kiểm tra SHA đầu nhánh (`merge`/`squash`/`rebase`).
+- **Xác thực GitLab / GitHub theo từng host**: ưu tiên dùng `glab` / `gh` CLI sẵn có (`glab api` / `gh api`), dự phòng bằng Personal Access Token theo từng host lưu mã hóa qua OS keyring của Orca (`secrets:own`), ánh xạ tên miền nội bộ, hỗ trợ tệp Root CA PEM và cô lập tùy chọn TLS riêng từng host.
+- **Gợi ý nội dung commit bằng AI**: Sinh nội dung commit trực tiếp từ diff đã stage (hoặc thay đổi thư mục làm việc) bằng CLI agent tùy chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model và mức reasoning effort nạp động từ Orca và từng provider, hỗ trợ cấu hình ngôn ngữ (`auto` tự theo ngôn ngữ giao diện Orca, đủ 11 ngôn ngữ tích hợp của Orca và Tiếng Việt), phong cách (`conventional`, `concise`, `detailed`) và hướng dẫn bổ sung.
 - **Tự động đồng bộ ngôn ngữ theo Orca và cho phép tùy chọn riêng**: Cả ngôn ngữ hiển thị của panel (`uiLanguage`) lẫn ngôn ngữ nội dung commit AI (`commitLanguage`) mặc định tự động theo ngôn ngữ giao diện Orca trên đủ 11 ngôn ngữ tích hợp (`en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`) kèm Tiếng Việt (`vi`), đồng thời cho phép bạn chọn lại từng mục độc lập bất kỳ lúc nào.
 - **Lọc kho và thanh trạng thái**: Lọc theo nền tảng (`Tất cả`, `GitLab`, `GitHub`, `Khác`), bật/tắt chế độ chỉ hiện kho có thay đổi, tìm nhanh theo tên kho/nhánh/tệp và theo dõi tổng số thay đổi trên thanh trạng thái của Orca.
 
@@ -35,19 +37,20 @@ Thanh Source Control mặc định của Orca chỉ phục vụ một kho Git du
 ### Cách 2: Cài trực tiếp qua Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.4.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.5.0 --json
 ```
 
 Orca sẽ liệt kê đầy đủ mức thực thi, các quyền yêu cầu và lệnh kèm `--approve <fingerprint>`. Kiểm tra kỹ quyền rồi chạy lại lệnh kèm cờ `--approve` để kích hoạt plugin.
 
 ## Tổng quan quyền truy cập
 
-Multi SCM sử dụng hồ sơ thực thi `trusted-worker` để gọi lệnh `git` cục bộ và CLI agent khi bạn dùng tính năng gợi ý commit. Plugin chỉ yêu cầu 4 quyền:
+Multi SCM sử dụng hồ sơ thực thi `trusted-worker` để gọi lệnh `git` cục bộ, `gh`/`glab` CLI (nếu cài) và CLI agent khi bạn dùng tính năng AI. Plugin yêu cầu 5 quyền:
 
 - `workspace:read`: Đọc đường dẫn workspace hiện tại và lắng nghe sự kiện chuyển workspace.
-- `workspace:write`: Mở tệp thay đổi trực tiếp trong trình soạn thảo của Orca (`editor.open`).
-- `storage:own`: Lưu danh sách kho ghim thủ công, trạng thái thu gọn thẻ kho và bản nháp nội dung commit.
+- `workspace:write`: Mở tệp thay đổi trực tiếp trong trình soạn thảo của Orca (`editor.open`) và mở worktree có sẵn khi checkout nhánh MR (`workspace.open`).
+- `storage:own`: Lưu danh sách kho ghim thủ công, trạng thái thu gọn thẻ kho, cấu hình host không bí mật và bản nháp commit/MR.
 - `settings:own`: Đọc và lưu cấu hình riêng của plugin.
+- `secrets:own`: Lưu mã hóa Personal Access Token theo từng host GitLab/GitHub qua OS keyring (không trả về giao diện và không ghi log).
 
 Xem chi tiết tại [Cấu hình và Quyền truy cập](docs/vi/CAU-HINH.md).
 
