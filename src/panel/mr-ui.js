@@ -1,4 +1,4 @@
-import { createSvgIcon, pluginRequest, providerLabel } from './tree.js'
+import { createSvgIconNode, pluginRequest, providerLabel, setIconContent } from './tree.js'
 
 function makeEl(tag, className, text) {
   const node = document.createElement(tag)
@@ -13,7 +13,7 @@ function makeIconBtn(iconName, title, onClick, extraClass = '') {
   btn.className = `icon-btn ${extraClass}`.trim()
   btn.title = title
   btn.setAttribute('aria-label', title)
-  btn.innerHTML = createSvgIcon(iconName)
+  setIconContent(btn, iconName)
   btn.addEventListener('click', (e) => {
     e.stopPropagation()
     void onClick(e)
@@ -82,9 +82,16 @@ async function copyTextToClipboard(text, showToast, tr) {
       ta.style.position = 'fixed'
       ta.style.opacity = '0'
       document.body.appendChild(ta)
-      ta.select()
-      document.execCommand('copy')
-      ta.remove()
+      let copied = false
+      try {
+        ta.select()
+        copied = document.execCommand('copy')
+      } finally {
+        ta.remove()
+      }
+      if (!copied) {
+        throw new Error('Clipboard copy command failed.')
+      }
     }
     showToast(tr('mrCopiedFixContext'), 'success')
   } catch (err) {
@@ -136,11 +143,13 @@ export function createMrController(ctx) {
   const mrState = {
     filtersByRepo: new Map(), // repoId -> { remoteName, state, scope, assignee, milestone, search }
     listByRepo: new Map(), // repoId -> { loading, error, data }
+    listReqGenByRepo: new Map(), // repoId -> monotonic request generation
     overlay: null, // null | { kind: 'create', ... } | { kind: 'review', ... }
     hostsLoading: false,
     hostsData: null,
     needsReview: null,
-    needsReviewLoading: false
+    needsReviewLoading: false,
+    needsReviewError: null
   }
 
   function getRepoFilter(repo) {
@@ -170,11 +179,16 @@ export function createMrController(ctx) {
         { timeoutMs: 25000 }
       )
       mrState.needsReview = summary
+      mrState.needsReviewError = summary.errors?.length > 0 ? summary.errors[0] : null
       if (summary.errors?.length > 0 && refresh) {
         showToast(summary.errors[0], 'warning', 5000)
       }
-    } catch {
-      // Non-fatal: keep existing summary
+    } catch (err) {
+      const msg = err?.message || String(err)
+      mrState.needsReviewError = msg
+      if (refresh) {
+        showToast(msg, 'warning', 5000)
+      }
     } finally {
       mrState.needsReviewLoading = false
       render()
@@ -222,6 +236,8 @@ export function createMrController(ctx) {
       return
     }
     const f = getRepoFilter(repo)
+    const reqGen = (mrState.listReqGenByRepo.get(repo.id) || 0) + 1
+    mrState.listReqGenByRepo.set(repo.id, reqGen)
     mrState.listByRepo.set(repo.id, { loading: true, error: null, data: existing?.data || null })
     render()
 
@@ -239,8 +255,10 @@ export function createMrController(ctx) {
         },
         { timeoutMs: 30000 }
       )
+      if (mrState.listReqGenByRepo.get(repo.id) !== reqGen) return
       mrState.listByRepo.set(repo.id, { loading: false, error: null, data: res })
     } catch (err) {
+      if (mrState.listReqGenByRepo.get(repo.id) !== reqGen) return
       mrState.listByRepo.set(repo.id, {
         loading: false,
         error: err?.message || String(err),
@@ -450,7 +468,7 @@ export function createMrController(ctx) {
   function closeMrOverlay() {
     mrState.overlay = null
     el.mrOverlay.classList.add('hidden')
-    el.mrOverlayShell.innerHTML = ''
+    el.mrOverlayShell.replaceChildren()
   }
 
   async function openCreateMrOverlay(repo, options = {}) {
@@ -473,6 +491,8 @@ export function createMrController(ctx) {
       draftingAi: false,
       error: null,
       meta: null,
+      metaReqGen: 0,
+      pushTouchedByUser: false,
       form: {
         sourceBranch: options.sourceBranch || repo.branch || '',
         targetBranch: '',
@@ -498,6 +518,10 @@ export function createMrController(ctx) {
   async function reloadCreateMeta() {
     const ov = mrState.overlay
     if (!ov || ov.kind !== 'create') return
+    const reqGen = ++ov.metaReqGen
+    const snapRemote = ov.remoteName
+    const snapSource = ov.form.sourceBranch
+    const snapTarget = ov.form.targetBranch
     ov.loading = true
     ov.error = null
     renderMrOverlay()
@@ -506,22 +530,36 @@ export function createMrController(ctx) {
         'scm.mr.meta',
         {
           repoPath: ov.repo.path,
-          remoteName: ov.remoteName,
-          sourceBranch: ov.form.sourceBranch || undefined,
-          targetBranch: ov.form.targetBranch || undefined
+          remoteName: snapRemote,
+          sourceBranch: snapSource || undefined,
+          targetBranch: snapTarget || undefined
         },
         { timeoutMs: 25000 }
       )
+      if (
+        mrState.overlay !== ov ||
+        ov.metaReqGen !== reqGen ||
+        ov.remoteName !== snapRemote ||
+        ov.form.sourceBranch !== snapSource ||
+        ov.form.targetBranch !== snapTarget
+      ) {
+        return
+      }
       ov.meta = meta
       ov.provider = meta.provider
       if (!ov.form.sourceBranch) ov.form.sourceBranch = meta.currentBranch
       if (!ov.form.targetBranch) ov.form.targetBranch = meta.defaultBranch
-      ov.form.pushBeforeCreate = meta.unpushedCommits > 0
+      if (!ov.pushTouchedByUser) {
+        ov.form.pushBeforeCreate = meta.unpushedCommits > 0
+      }
     } catch (err) {
+      if (mrState.overlay !== ov || ov.metaReqGen !== reqGen) return
       ov.error = err?.message || String(err)
     } finally {
-      ov.loading = false
-      renderMrOverlay()
+      if (mrState.overlay === ov && ov.metaReqGen === reqGen) {
+        ov.loading = false
+        renderMrOverlay()
+      }
     }
   }
 
@@ -533,7 +571,7 @@ export function createMrController(ctx) {
 
   function renderCreateOverlay(ov) {
     const shell = el.mrOverlayShell
-    shell.innerHTML = ''
+    shell.replaceChildren()
     const isGL = ov.provider === 'gitlab'
 
     const header = makeEl('div', 'diff-header')
@@ -578,6 +616,8 @@ export function createMrController(ctx) {
       sel.value = ov.remoteName
       sel.addEventListener('change', () => {
         ov.remoteName = sel.value
+        ov.form.targetBranch = ''
+        ov.pushTouchedByUser = false
         void reloadCreateMeta()
       })
       fg.appendChild(sel)
@@ -644,6 +684,7 @@ export function createMrController(ctx) {
     autoPushInp.type = 'checkbox'
     autoPushInp.checked = Boolean(ov.form.pushBeforeCreate)
     autoPushInp.addEventListener('change', () => {
+      ov.pushTouchedByUser = true
       ov.form.pushBeforeCreate = autoPushInp.checked
     })
     autoPushLbl.append(autoPushInp, document.createTextNode(tr('mrAutoPushLabel')))
@@ -686,8 +727,13 @@ export function createMrController(ctx) {
     const aiDraftBtn = makeEl('button', 'btn btn-xs')
     aiDraftBtn.type = 'button'
     aiDraftBtn.disabled = ov.draftingAi || ov.submitting
-    aiDraftBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${ov.draftingAi ? tr('mrAiDrafting') : tr('mrAiDraftBtn')}</span>`
+    aiDraftBtn.append(
+      createSvgIconNode('sparkle'),
+      makeEl('span', '', ov.draftingAi ? tr('mrAiDrafting') : tr('mrAiDraftBtn'))
+    )
     aiDraftBtn.addEventListener('click', async () => {
+      const startTitle = ov.form.title
+      const startDesc = ov.form.description
       ov.draftingAi = true
       ov.error = null
       renderMrOverlay()
@@ -706,18 +752,30 @@ export function createMrController(ctx) {
           },
           { timeoutMs: 120000 }
         )
-        ov.form.title = res.title
-        ov.form.description = res.description
-        persistMrDraft(ov.repo.id, ov.form.title, ov.form.description)
-        showToast(
-          `AI drafted via ${res.agentUsed} (${res.modelUsed}${res.effortUsed ? `, ${res.effortUsed}` : ''}).`,
-          'success'
-        )
+        if (mrState.overlay !== ov) return
+        const titleChanged = ov.form.title !== startTitle
+        const descChanged = ov.form.description !== startDesc
+        if (!titleChanged) ov.form.title = res.title
+        if (!descChanged) ov.form.description = res.description
+        if (!titleChanged || !descChanged) {
+          persistMrDraft(ov.repo.id, ov.form.title, ov.form.description)
+        }
+        if (titleChanged || descChanged) {
+          showToast('Kept your newer edits while applying AI draft.', 'warning', 4500)
+        } else {
+          showToast(
+            `AI drafted via ${res.agentUsed} (${res.modelUsed}${res.effortUsed ? `, ${res.effortUsed}` : ''}).`,
+            'success'
+          )
+        }
       } catch (err) {
+        if (mrState.overlay !== ov) return
         ov.error = err?.message || String(err)
       } finally {
-        ov.draftingAi = false
-        renderMrOverlay()
+        if (mrState.overlay === ov) {
+          ov.draftingAi = false
+          renderMrOverlay()
+        }
       }
     })
     aiRow.appendChild(aiDraftBtn)
@@ -854,6 +912,8 @@ export function createMrController(ctx) {
     submitBtn.type = 'button'
     submitBtn.disabled = ov.submitting || ov.draftingAi
     submitBtn.addEventListener('click', async () => {
+      const submittedTitle = ov.form.title
+      const submittedDesc = ov.form.description
       ov.submitting = true
       ov.error = null
       renderMrOverlay()
@@ -883,12 +943,45 @@ export function createMrController(ctx) {
           },
           { timeoutMs: 60000 }
         )
-        persistMrDraft(ov.repo.id, '', '')
+        if (ov.form.title === submittedTitle && ov.form.description === submittedDesc) {
+          persistMrDraft(ov.repo.id, '', '')
+        }
         showToast(`${ov.repo.name}: ${res.message}`, 'success', 4500)
         void loadMrsForRepo(ov.repo, true)
         void openReviewMrOverlay(ov.repo, res.mr.number, { remoteName: ov.remoteName })
       } catch (err) {
-        ov.error = err?.message || String(err)
+        const errMsg = err?.message || String(err)
+        if (/timeout|timed out|abort|network|ECONNRESET|ETIMEDOUT/i.test(errMsg)) {
+          try {
+            const listRes = await pluginRequest(
+              'scm.mr.list',
+              {
+                repoPath: ov.repo.path,
+                remoteName: ov.remoteName,
+                state: 'open',
+                scope: 'all'
+              },
+              { timeoutMs: 20000 }
+            )
+            const existing = (listRes.items || []).find(
+              (m) =>
+                m.sourceBranch === ov.form.sourceBranch &&
+                m.targetBranch === ov.form.targetBranch
+            )
+            if (existing) {
+              if (ov.form.title === submittedTitle && ov.form.description === submittedDesc) {
+                persistMrDraft(ov.repo.id, '', '')
+              }
+              showToast(`${ov.repo.name}: Opened existing ${existing.displayId}.`, 'success', 4500)
+              void loadMrsForRepo(ov.repo, true)
+              void openReviewMrOverlay(ov.repo, existing.number, { remoteName: ov.remoteName })
+              return
+            }
+          } catch {
+            // Reconciliation failed; fall through to display original error
+          }
+        }
+        ov.error = errMsg
         ov.submitting = false
         renderMrOverlay()
       }
@@ -916,8 +1009,11 @@ export function createMrController(ctx) {
       aiReviewing: false,
       aiReview: null,
       inlineComposer: null, // { filePath, oldPath, lineType, oldLine, newLine, text }
+      generalCommentDraft: '',
+      replyDrafts: {}, // threadId -> draft text
       replyingThreadId: null,
       requestChangesOpen: false,
+      requestChangesDraft: '',
       mergeConfirmOpen: false,
       overlayConfirm: null, // { message, confirmLabel, danger, onConfirm }
       mergeStrategy: 'squash',
@@ -986,7 +1082,16 @@ export function createMrController(ctx) {
             confirmLabel: tr('mrOpenWorktreeBtn'),
             danger: false,
             onConfirm: async () => {
-              await pluginRequest('scm.openWorktree', { workspaceId: res.worktreeWorkspaceId })
+              try {
+                const wtRes = await pluginRequest('scm.openWorktree', {
+                  workspaceId: res.worktreeWorkspaceId
+                })
+                if (wtRes && wtRes.opened === false && wtRes.message) {
+                  showToast(wtRes.message, 'warning', 5000)
+                }
+              } catch (err) {
+                showToast(err?.message || String(err), 'error', 5500)
+              }
             }
           }
           renderMrOverlay()
@@ -1095,17 +1200,23 @@ export function createMrController(ctx) {
       replyTa.className = 'commit-input'
       replyTa.rows = 2
       replyTa.placeholder = tr('mrReplyPlaceholder')
+      replyTa.value = ov.replyDrafts[thread.id] || ''
+      replyTa.addEventListener('input', () => {
+        ov.replyDrafts[thread.id] = replyTa.value
+      })
       const row = makeEl('div', 'commit-buttons')
       const cancelR = makeEl('button', 'btn btn-ghost btn-xs', tr('cancel'))
       cancelR.type = 'button'
       cancelR.addEventListener('click', () => {
+        delete ov.replyDrafts[thread.id]
         ov.replyingThreadId = null
         renderMrOverlay()
       })
       const sendR = makeEl('button', 'btn btn-primary btn-xs', tr('mrReply'))
       sendR.type = 'button'
+      sendR.disabled = ov.busy
       sendR.addEventListener('click', async () => {
-        const text = replyTa.value.trim()
+        const text = (ov.replyDrafts[thread.id] ?? replyTa.value).trim()
         if (!text) return
         ov.busy = true
         renderMrOverlay()
@@ -1118,6 +1229,7 @@ export function createMrController(ctx) {
             discussionId: thread.id
           })
           ov.detail = out.detail
+          delete ov.replyDrafts[thread.id]
           ov.replyingThreadId = null
           showToast(out.message, 'success')
         } catch (err) {
@@ -1145,7 +1257,7 @@ export function createMrController(ctx) {
 
   function renderReviewOverlay(ov) {
     const shell = el.mrOverlayShell
-    shell.innerHTML = ''
+    shell.replaceChildren()
 
     const detail = ov.detail
     const header = makeEl('div', 'diff-header')
@@ -1274,7 +1386,10 @@ export function createMrController(ctx) {
       const aiRevBtn = makeEl('button', 'btn btn-xs')
       aiRevBtn.type = 'button'
       aiRevBtn.disabled = ov.aiReviewing || ov.busy
-      aiRevBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${ov.aiReviewing ? tr('mrAiReviewing') : tr('mrAiReviewBtn')}</span>`
+      aiRevBtn.append(
+        createSvgIconNode('sparkle'),
+        makeEl('span', '', ov.aiReviewing ? tr('mrAiReviewing') : tr('mrAiReviewBtn'))
+      )
       aiRevBtn.addEventListener('click', async () => {
         ov.aiReviewing = true
         renderMrOverlay()
@@ -1337,26 +1452,31 @@ export function createMrController(ctx) {
             const matchedFileIdx = f.file
               ? detail.files.findIndex((df) => df.path === f.file || df.path.endsWith(f.file))
               : -1
-            if (matchedFileIdx >= 0 && f.line) {
-              const targetFile = detail.files[matchedFileIdx]
-              const lineObj =
-                targetFile.lines.find((l) => l.newLine === f.line) ||
-                targetFile.lines.find((l) => l.oldLine === f.line)
+            const targetFile = matchedFileIdx >= 0 ? detail.files[matchedFileIdx] : null
+            const lineObj =
+              targetFile && f.line
+                ? targetFile.lines.find((l) => l.newLine === f.line) ||
+                  targetFile.lines.find((l) => l.oldLine === f.line)
+                : null
+            if (targetFile && lineObj) {
               ov.selectedFileIdx = matchedFileIdx
               ov.subTab = 'files'
               ov.inlineComposer = {
                 filePath: targetFile.path,
                 oldPath: targetFile.oldPath,
-                lineType: lineObj?.type === 'del' ? 'del' : lineObj?.type === 'context' ? 'context' : 'add',
-                oldLine: lineObj?.oldLine ?? null,
-                newLine: lineObj?.newLine ?? f.line,
+                lineType: lineObj.type === 'del' ? 'del' : lineObj.type === 'context' ? 'context' : 'add',
+                oldLine: lineObj.oldLine ?? null,
+                newLine: lineObj.newLine ?? null,
                 text: `[${f.severity.toUpperCase()}] ${f.title}\n\n${f.body}`
               }
               renderMrOverlay()
             } else {
+              const loc = f.file ? `${f.file}${f.line ? `:${f.line}` : ''} — ` : ''
+              ov.generalCommentDraft = `${loc}[${f.severity.toUpperCase()}] ${f.title}\n\n${f.body}`
+              ov.subTab = 'overview'
+              renderMrOverlay()
               const box = el.mrOverlayShell.querySelector('#mr-general-comment')
               if (box) {
-                box.value = `[${f.severity.toUpperCase()}] ${f.title}\n\n${f.body}`
                 box.focus()
               }
             }
@@ -1430,12 +1550,16 @@ export function createMrController(ctx) {
       commentTa.className = 'commit-input'
       commentTa.rows = 3
       commentTa.placeholder = tr('mrCommentPlaceholder')
+      commentTa.value = ov.generalCommentDraft || ''
+      commentTa.addEventListener('input', () => {
+        ov.generalCommentDraft = commentTa.value
+      })
       const commentBtnRow = makeEl('div', 'commit-buttons')
       const postBtn = makeEl('button', 'btn btn-primary btn-xs', tr('mrPostComment'))
       postBtn.type = 'button'
       postBtn.disabled = ov.busy
       postBtn.addEventListener('click', async () => {
-        const text = commentTa.value.trim()
+        const text = (ov.generalCommentDraft ?? commentTa.value).trim()
         if (!text) return
         ov.busy = true
         renderMrOverlay()
@@ -1447,6 +1571,7 @@ export function createMrController(ctx) {
             body: text
           })
           ov.detail = out.detail
+          ov.generalCommentDraft = ''
           showToast(out.message, 'success')
         } catch (err) {
           showToast(err?.message || String(err), 'error', 5500)
@@ -1686,10 +1811,15 @@ export function createMrController(ctx) {
       ta.className = 'commit-input'
       ta.rows = 2
       ta.placeholder = tr('mrRequestChangesPlaceholder')
+      ta.value = ov.requestChangesDraft || ''
+      ta.addEventListener('input', () => {
+        ov.requestChangesDraft = ta.value
+      })
       const btns = makeEl('div', 'commit-buttons')
       const cancelBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('cancel'))
       cancelBtn.type = 'button'
       cancelBtn.addEventListener('click', () => {
+        ov.requestChangesDraft = ''
         ov.requestChangesOpen = false
         renderMrOverlay()
       })
@@ -1697,7 +1827,7 @@ export function createMrController(ctx) {
       sendBtn.type = 'button'
       sendBtn.disabled = ov.busy
       sendBtn.addEventListener('click', async () => {
-        const text = ta.value.trim()
+        const text = (ov.requestChangesDraft ?? ta.value).trim()
         if (!text) return
         ov.busy = true
         renderMrOverlay()
@@ -1709,6 +1839,7 @@ export function createMrController(ctx) {
             body: text
           })
           ov.detail = out.detail
+          ov.requestChangesDraft = ''
           ov.requestChangesOpen = false
           showToast(out.message, 'success')
         } catch (err) {
@@ -1983,7 +2114,7 @@ export function createMrController(ctx) {
 
   function renderHostsModal() {
     const body = el.hostsModalBody
-    body.innerHTML = ''
+    body.replaceChildren()
     body.appendChild(makeEl('p', 'field-hint', tr('hostsModalHint')))
 
     if (mrState.hostsData?.protectionStatus === 'unavailable') {
@@ -2135,8 +2266,16 @@ export function createMrController(ctx) {
         const delBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('hostsRemoveToken'))
         delBtn.type = 'button'
         delBtn.addEventListener('click', async () => {
-          mrState.hostsData = await pluginRequest('scm.hosts.deleteToken', { host: h.host })
-          renderHostsModal()
+          delBtn.disabled = true
+          try {
+            mrState.hostsData = await pluginRequest('scm.hosts.deleteToken', { host: h.host })
+            showToast(`Removed saved token for ${h.host}.`, 'success')
+            renderHostsModal()
+          } catch (err) {
+            showToast(err?.message || String(err), 'error', 5500)
+          } finally {
+            delBtn.disabled = false
+          }
         })
         btns.appendChild(delBtn)
       }
