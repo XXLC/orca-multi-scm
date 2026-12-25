@@ -1,17 +1,21 @@
 import { spawn } from 'node:child_process'
 import * as fs from 'node:fs/promises'
+import { constants as fsConstants } from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 
 export type ResolvedCommand = {
   command: string
   prefixArgs: string[]
+  isCmdWrapper?: boolean
 }
 
 export type ProcessExecResult = {
   stdout: string
   stderr: string
   exitCode: number
+  stdoutTruncated?: boolean
+  stderrTruncated?: boolean
 }
 
 export class CommandExecError extends Error {
@@ -25,10 +29,25 @@ export class CommandExecError extends Error {
   }
 }
 
+export async function isFileReadable(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(filePath)
+    if (!stat.isFile()) return false
+    await fs.access(filePath, fsConstants.R_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export async function isFileExecutable(filePath: string): Promise<boolean> {
   try {
     const stat = await fs.stat(filePath)
-    return stat.isFile()
+    if (!stat.isFile()) return false
+    if (process.platform !== 'win32') {
+      await fs.access(filePath, fsConstants.X_OK)
+    }
+    return true
   } catch {
     return false
   }
@@ -80,6 +99,22 @@ export async function findInPath(cmdName: string): Promise<string | null> {
 }
 
 /**
+ * Safely validates arguments when Windows must invoke a .cmd/.bat file via cmd.exe.
+ * Rejects newlines and unescaped shell metacharacters to prevent command injection.
+ */
+export function sanitizeCmdArgs(args: readonly string[]): string[] {
+  const forbidden = /[\r\n&|<>^%!`"]/
+  for (const arg of args) {
+    if (forbidden.test(arg)) {
+      throw new CommandExecError(
+        'Cannot pass arguments containing shell metacharacters or newlines to a Windows .cmd/.bat wrapper. Install a native executable or pass large payloads via stdin.'
+      )
+    }
+  }
+  return [...args]
+}
+
+/**
  * Resolves Windows npm .cmd shims directly to `node <script.js>` so arguments
  * with newlines/quotes never pass through cmd.exe escaping.
  */
@@ -93,19 +128,23 @@ export async function resolveCommandForSpawn(cmdName: string): Promise<ResolvedC
       const match = /"%dp0%\\([^"]+\.js)"/i.exec(content)
       if (match) {
         const jsPath = path.resolve(path.dirname(found), match[1])
-        if (await isFileExecutable(jsPath)) {
+        if (await isFileReadable(jsPath)) {
           const bundledNode = path.join(path.dirname(found), 'node.exe')
           const nodeExe = (await isFileExecutable(bundledNode)) ? bundledNode : process.execPath
-          return { command: nodeExe, prefixArgs: [jsPath] }
+          return { command: nodeExe, prefixArgs: [jsPath], isCmdWrapper: false }
         }
       }
     } catch {
       // Fall through to cmd.exe wrapper
     }
-    return { command: process.env.ComSpec || 'cmd.exe', prefixArgs: ['/d', '/c', found] }
+    return {
+      command: process.env.ComSpec || 'cmd.exe',
+      prefixArgs: ['/d', '/c', found],
+      isCmdWrapper: true
+    }
   }
 
-  return { command: found, prefixArgs: [] }
+  return { command: found, prefixArgs: [], isCmdWrapper: false }
 }
 
 export function execProcess(
@@ -121,13 +160,15 @@ export function execProcess(
     maxBytes?: number
   }
 ): Promise<ProcessExecResult> {
+  const safeArgs = resolved.isCmdWrapper ? sanitizeCmdArgs(args) : args
+
   return new Promise((resolve, reject) => {
     if (options.signal?.aborted) {
       reject(new CommandExecError('Operation cancelled.'))
       return
     }
 
-    const child = spawn(resolved.command, [...resolved.prefixArgs, ...args], {
+    const child = spawn(resolved.command, [...resolved.prefixArgs, ...safeArgs], {
       cwd: options.cwd,
       windowsHide: true,
       shell: false,
@@ -147,8 +188,13 @@ export function execProcess(
     const errChunks: Buffer[] = []
     let outBytes = 0
     let errBytes = 0
-    let outTextSoFar = ''
+    let stdoutTruncated = false
+    let stderrTruncated = false
+    let markerWindow = ''
     const maxBytes = options.maxBytes ?? 4 * 1024 * 1024
+    const markerWindowMax = options.stopOnOutput
+      ? Math.max(4096, options.stopOnOutput.length * 4)
+      : 0
     let settled = false
     let earlyStopped = false
 
@@ -185,23 +231,45 @@ export function execProcess(
 
     child.stdout.on('data', (chunk: Buffer) => {
       if (outBytes < maxBytes) {
-        outChunks.push(chunk)
-        outBytes += chunk.length
+        const remaining = maxBytes - outBytes
+        outChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk)
+        outBytes += Math.min(chunk.length, remaining)
+        if (chunk.length > remaining) stdoutTruncated = true
+      } else {
+        stdoutTruncated = true
       }
       if (options.stopOnOutput && !earlyStopped) {
-        outTextSoFar += chunk.toString('utf8')
-        if (outTextSoFar.includes(options.stopOnOutput)) {
+        markerWindow += chunk.toString('utf8')
+        if (markerWindow.includes(options.stopOnOutput)) {
           earlyStopped = true
           child.kill()
+        } else if (markerWindow.length > markerWindowMax) {
+          markerWindow = markerWindow.slice(-markerWindowMax)
         }
       }
     })
 
     child.stderr.on('data', (chunk: Buffer) => {
       if (errBytes < maxBytes) {
-        errChunks.push(chunk)
-        errBytes += chunk.length
+        const remaining = maxBytes - errBytes
+        errChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk)
+        errBytes += Math.min(chunk.length, remaining)
+        if (chunk.length > remaining) stderrTruncated = true
+      } else {
+        stderrTruncated = true
       }
+    })
+
+    child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED') {
+        // Child exited early before reading stdin; let the close handler report exit status.
+        return
+      }
+      if (settled) return
+      settled = true
+      cleanup()
+      child.kill()
+      reject(new CommandExecError(`Failed writing stdin to process: ${err.message}`))
     })
 
     child.on('error', (err) => {
@@ -218,7 +286,9 @@ export function execProcess(
       resolve({
         stdout: Buffer.concat(outChunks).toString('utf8'),
         stderr: Buffer.concat(errChunks).toString('utf8'),
-        exitCode: earlyStopped ? 0 : (code ?? 1)
+        exitCode: earlyStopped ? 0 : (code ?? 1),
+        stdoutTruncated,
+        stderrTruncated
       })
     })
 
@@ -241,6 +311,7 @@ export function redactSecrets(input: string, secrets: readonly (string | null | 
   out = out.replace(/(Authorization\s*:\s*(?:Bearer|token|Basic)\s+)[^\s\r\n'"]+/gi, '$1[REDACTED]')
   out = out.replace(/(PRIVATE-TOKEN\s*:\s*)[^\s\r\n'"]+/gi, '$1[REDACTED]')
   out = out.replace(/(https?:\/\/[^/\s:@]+:)[^/\s@]+@/gi, '$1[REDACTED]@')
+  out = out.replace(/(ssh:\/\/[^/\s:@]+:)[^/\s@]+@/gi, '$1[REDACTED]@')
   out = out.replace(/\b(gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{12,})\b/g, '[REDACTED]')
   return out
 }

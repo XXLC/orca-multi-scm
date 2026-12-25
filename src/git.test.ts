@@ -150,6 +150,9 @@ test('discoverGitRepos và thao tác Git đầy đủ trên nhiều kho GitLab v
     ignoredDirs: parseIgnoredDirs('node_modules,.git')
   })
   assert.equal(found.length, 2)
+  assert.ok(found.some((p) => path.resolve(p) === path.resolve(repoA)))
+  assert.ok(found.some((p) => path.resolve(p) === path.resolve(repoB)))
+  assert.ok(!found.some((p) => path.resolve(p) === path.resolve(ignoredRepo)))
 
   await fs.writeFile(path.join(repoA, 'xin-chao.txt'), 'dòng 1\ndòng 2\n', 'utf8')
   let snapA = await getRepoSnapshot(repoA, root, false)
@@ -157,7 +160,7 @@ test('discoverGitRepos và thao tác Git đầy đủ trên nhiều kho GitLab v
   assert.equal(snapA.untracked.length, 1)
 
   const untrackedDiff = await getFileDiff(repoA, 'xin-chao.txt', { staged: false, untracked: true })
-  assert.equal(untrackedDiff.additions, 3)
+  assert.equal(untrackedDiff.additions, 2)
 
   await stageFiles(repoA, ['xin-chao.txt'])
   snapA = await getRepoSnapshot(repoA, root, false)
@@ -256,8 +259,17 @@ test('buildFileTree gộp thư mục đơn và filterRepos lọc theo provider',
     { name: 'fix/login', shortName: 'fix/login', remoteName: null, commitHash: 'ccc3333', commitSubject: 'sửa đăng nhập' }
   ]
   assert.equal(filterBranches(branches, '').length, 3)
-  assert.equal(filterBranches(branches, 'dreport').length, 1)
-  assert.equal(filterBranches(branches, 'đăng nhập').length, 1)
-  assert.equal(filterBranches(branches, 'origin').length, 1)
+  assert.deepEqual(
+    filterBranches(branches, 'dreport').map((b) => b.name),
+    ['origin/feature/dreport-maven']
+  )
+  assert.deepEqual(
+    filterBranches(branches, 'đăng nhập').map((b) => b.name),
+    ['fix/login']
+  )
+  assert.deepEqual(
+    filterBranches(branches, 'origin').map((b) => b.name),
+    ['origin/feature/dreport-maven']
+  )
   assert.equal(filterBranches(branches, 'khong-ton-tai').length, 0)
 })

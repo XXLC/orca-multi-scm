@@ -5,7 +5,7 @@ import * as path from 'node:path'
 import {
   execProcess,
   findInPath,
-  isFileExecutable,
+  isFileReadable,
   resolveCommandForSpawn,
   type ResolvedCommand
 } from './exec.ts'
@@ -155,6 +155,7 @@ const AGENT_DEFS: readonly {
 
 const CACHE_TTL_MS = 5 * 60_000
 let cachedAgentOptions: { fetchedAt: number; agents: AgentOption[] } | null = null
+let latestProbeGeneration = 0
 
 export function parseAgyModelsOutput(stdout: string): ModelOption[] {
   const models: ModelOption[] = []
@@ -349,7 +350,7 @@ async function loadOrcaRuntimeCatalog(): Promise<Map<string, OrcaCatalogEntry>> 
   const candidates = await resolveOrcaSpecCandidates()
 
   for (const specPath of candidates) {
-    if (!(await isFileExecutable(specPath))) continue
+    if (!(await isFileReadable(specPath))) continue
     try {
       const req = createRequire(specPath)
       const mod = req(specPath) as {
@@ -507,6 +508,7 @@ export async function detectAvailableAgents(options?: {
     return cachedAgentOptions.agents
   }
 
+  const probeGen = ++latestProbeGeneration
   const orcaCatalog = await loadOrcaRuntimeCatalog()
 
   const agents = await Promise.all(
@@ -535,7 +537,9 @@ export async function detectAvailableAgents(options?: {
     })
   )
 
-  cachedAgentOptions = { fetchedAt: Date.now(), agents }
+  if (probeGen === latestProbeGeneration) {
+    cachedAgentOptions = { fetchedAt: Date.now(), agents }
+  }
   return agents
 }
 
@@ -585,7 +589,8 @@ export function resolveEffectiveLanguage(
   if (!raw) {
     return { code: 'en', instruction: LANGUAGE_INSTRUCTIONS.en }
   }
-  const lower = raw.toLowerCase()
+  const normalized = raw.replace(/_/g, '-')
+  const lower = normalized.toLowerCase()
   if (lower.startsWith('zh-hant') || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') {
     return { code: 'zh-Hant', instruction: LANGUAGE_INSTRUCTIONS['zh-Hant'] }
   }
@@ -594,8 +599,8 @@ export function resolveEffectiveLanguage(
     return { code: base, instruction: LANGUAGE_INSTRUCTIONS[base] }
   }
   return {
-    code: raw,
-    instruction: `Write the commit message in clear, natural language matching BCP-47 locale "${raw}".`
+    code: normalized,
+    instruction: `Write the commit message in clear, natural language matching BCP-47 locale "${normalized}".`
   }
 }
 
@@ -698,12 +703,22 @@ export function validateEffortLevel(effort: string): string {
 
 export function resolveEffortForAgent(
   agentId: ConcreteAgentId,
-  effort: CommitEffort | undefined
+  effort: CommitEffort | undefined,
+  modelId?: string
 ): string | null {
   const normalized = validateEffortLevel(effort || '')
   if (!normalized) return null
   const def = AGENT_DEFS.find((d) => d.id === agentId)
   if (!def || !def.supportsEffortFlag) return null
+
+  if (modelId && cachedAgentOptions) {
+    const cachedAgent = cachedAgentOptions.agents.find((a) => a.id === agentId)
+    const matchedModel = cachedAgent?.suggestedModels.find((m) => m.id === modelId)
+    if (matchedModel?.efforts && matchedModel.efforts.length > 0) {
+      const supported = matchedModel.efforts.some((e) => e.id === normalized)
+      if (!supported) return null
+    }
+  }
   return normalized
 }
 
@@ -748,99 +763,102 @@ async function runAgentPrompt(params: {
     )
   }
 
-  const effectiveEffort = resolveEffortForAgent(chosenId, params.effort)
+  const effectiveEffort = resolveEffortForAgent(chosenId, params.effort, model)
   const prompt = params.prompt
   let rawOutput = ''
 
-  if (chosenId === 'claude') {
-    const args = [
-      '-p',
-      '--output-format',
-      'text',
-      '--no-session-persistence',
-      '--tools',
-      '',
-      '--disable-slash-commands'
-    ]
-    if (model) args.push('--model', model)
-    if (effectiveEffort) args.push('--effort', effectiveEffort)
-    const res = await execProcess(resolved, args, {
-      cwd: params.cwd,
-      stdin: prompt,
-      timeoutMs,
-      signal: params.signal
-    })
-    if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.exitCode}`)
-    }
-    rawOutput = res.stdout
-  } else if (chosenId === 'codex') {
-    const outFile = path.join(os.tmpdir(), `orca-multi-scm-codex-${Date.now()}-${Math.random().toString(36).slice(2)}.txt`)
-    const args = [
-      'exec',
-      '--ephemeral',
-      '--sandbox',
-      'read-only',
-      '--skip-git-repo-check',
-      '-o',
-      outFile
-    ]
-    if (model) args.push('--model', model)
-    if (effectiveEffort) args.push('-c', `model_reasoning_effort=${effectiveEffort}`)
-    args.push('-')
-    try {
+  // Run prompt-only AI CLIs inside an empty temporary directory so untrusted diffs
+  // cannot persuade tool-enabled CLIs to read workspace secrets (e.g., .env) or mutate repo files.
+  const isolatedCwd = await fs.mkdtemp(path.join(os.tmpdir(), 'orca-multi-scm-ai-cwd-'))
+  try {
+    if (chosenId === 'claude') {
+      const args = [
+        '-p',
+        '--output-format',
+        'text',
+        '--no-session-persistence',
+        '--tools',
+        '',
+        '--disable-slash-commands'
+      ]
+      if (model) args.push('--model', model)
+      if (effectiveEffort) args.push('--effort', effectiveEffort)
       const res = await execProcess(resolved, args, {
-        cwd: params.cwd,
+        cwd: isolatedCwd,
         stdin: prompt,
         timeoutMs,
         signal: params.signal
       })
-      const fileContent = await fs.readFile(outFile, 'utf8').catch(() => '')
-      if (res.exitCode !== 0 && !fileContent.trim()) {
+      if (res.exitCode !== 0) {
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.exitCode}`)
+      }
+      rawOutput = res.stdout
+    } else if (chosenId === 'codex') {
+      const outFile = path.join(isolatedCwd, 'codex-out.txt')
+      const args = [
+        'exec',
+        '--ephemeral',
+        '--sandbox',
+        'read-only',
+        '--skip-git-repo-check',
+        '-o',
+        outFile
+      ]
+      if (model) args.push('--model', model)
+      if (effectiveEffort) args.push('-c', `model_reasoning_effort=${effectiveEffort}`)
+      args.push('-')
+      const res = await execProcess(resolved, args, {
+        cwd: isolatedCwd,
+        stdin: prompt,
+        timeoutMs,
+        signal: params.signal
+      })
+      if (res.exitCode !== 0) {
         throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codex exited with code ${res.exitCode}`)
       }
+      const fileContent = await fs.readFile(outFile, 'utf8').catch(() => '')
       rawOutput = fileContent.trim() || res.stdout
-    } finally {
-      await fs.rm(outFile, { force: true }).catch(() => undefined)
+    } else if (chosenId === 'agy') {
+      const args = ['--output-format', 'text', '--disable-slash-commands']
+      if (model) args.push('--model', model)
+      if (effectiveEffort) args.push('--effort', effectiveEffort)
+      args.push('--print', prompt)
+      const res = await execProcess(resolved, args, { cwd: isolatedCwd, timeoutMs, signal: params.signal })
+      if (res.exitCode !== 0) {
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `agy exited with code ${res.exitCode}`)
+      }
+      rawOutput = res.stdout
+    } else if (chosenId === 'codewhale') {
+      const args = ['exec', '--output-format', 'text']
+      if (model) args.push('--model', model)
+      args.push('--', prompt)
+      const res = await execProcess(resolved, args, { cwd: isolatedCwd, timeoutMs, signal: params.signal })
+      if (res.exitCode !== 0) {
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codewhale exited with code ${res.exitCode}`)
+      }
+      rawOutput = res.stdout
+    } else if (chosenId === 'gemini') {
+      const args: string[] = ['--sandbox']
+      if (model) args.push('--model', model)
+      args.push('-p', prompt)
+      const res = await execProcess(resolved, args, { cwd: isolatedCwd, timeoutMs, signal: params.signal })
+      if (res.exitCode !== 0) {
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `gemini exited with code ${res.exitCode}`)
+      }
+      rawOutput = res.stdout
+    } else if (chosenId === 'opencode') {
+      const args = ['run']
+      if (model) args.push('--model', model)
+      if (effectiveEffort) args.push('--variant', effectiveEffort)
+      args.push(prompt)
+      const res = await execProcess(resolved, args, { cwd: isolatedCwd, timeoutMs, signal: params.signal })
+      if (res.exitCode !== 0) {
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `opencode exited with code ${res.exitCode}`)
+      }
+      rawOutput = res.stdout
     }
-  } else if (chosenId === 'agy') {
-    const args = ['--output-format', 'text', '--disable-slash-commands']
-    if (model) args.push('--model', model)
-    if (effectiveEffort) args.push('--effort', effectiveEffort)
-    args.push('--print', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
-    if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `agy exited with code ${res.exitCode}`)
-    }
-    rawOutput = res.stdout
-  } else if (chosenId === 'codewhale') {
-    const args = ['exec', '--output-format', 'text']
-    if (model) args.push('--model', model)
-    args.push('--', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
-    if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codewhale exited with code ${res.exitCode}`)
-    }
-    rawOutput = res.stdout
-  } else if (chosenId === 'gemini') {
-    const args: string[] = []
-    if (model) args.push('--model', model)
-    args.push('-p', prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
-    if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `gemini exited with code ${res.exitCode}`)
-    }
-    rawOutput = res.stdout
-  } else if (chosenId === 'opencode') {
-    const args = ['run']
-    if (model) args.push('--model', model)
-    if (effectiveEffort) args.push('--variant', effectiveEffort)
-    args.push(prompt)
-    const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs, signal: params.signal })
-    if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `opencode exited with code ${res.exitCode}`)
-    }
-    rawOutput = res.stdout
+  } finally {
+    await fs.rm(isolatedCwd, { recursive: true, force: true }).catch(() => undefined)
   }
 
   return {
@@ -1068,8 +1086,15 @@ const REVIEW_LOCKFILES = new Set([
   'cargo.lock',
   'go.sum',
   'poetry.lock',
+  'pipfile.lock',
+  'uv.lock',
   'composer.lock',
-  'gemfile.lock'
+  'gemfile.lock',
+  'flake.lock',
+  'mix.lock',
+  'pubspec.lock',
+  'gradle.lockfile',
+  'packages.lock.json'
 ])
 
 export async function generateMrReview(params: {
@@ -1087,10 +1112,13 @@ export async function generateMrReview(params: {
   const diffChunks: string[] = []
   let totalChars = 0
   const maxChars = 18_000
+  const eligibleFiles = params.detail.files.filter(
+    (f) => !f.binary && !REVIEW_LOCKFILES.has(path.basename(f.path).toLowerCase())
+  )
+  const perFileCap =
+    eligibleFiles.length > 0 ? Math.max(2_000, Math.floor(maxChars / Math.min(eligibleFiles.length, 6))) : maxChars
 
-  for (const file of params.detail.files) {
-    if (file.binary) continue
-    if (REVIEW_LOCKFILES.has(path.basename(file.path).toLowerCase())) continue
+  for (const file of eligibleFiles) {
     if (totalChars >= maxChars) break
 
     const renderedLines = file.lines
@@ -1102,14 +1130,17 @@ export async function generateMrReview(params: {
         return `[L${ln}] ${sign}${l.text}`
       })
       .join('\n')
-    const block = `### File: ${file.path} (+${file.additions}/-${file.deletions})\n${renderedLines}`
-    if (totalChars + block.length > maxChars) {
-      diffChunks.push(`${block.slice(0, Math.max(0, maxChars - totalChars))}\n... (truncated)`)
-      totalChars = maxChars
-      break
+    const fullBlock = `### File: ${file.path} (+${file.additions}/-${file.deletions})\n${renderedLines}`
+    const remaining = maxChars - totalChars
+    const allowed = Math.min(perFileCap, remaining)
+    if (fullBlock.length > allowed) {
+      const truncatedBlock = `${fullBlock.slice(0, Math.max(0, allowed - 20))}\n... (file truncated)`
+      diffChunks.push(truncatedBlock)
+      totalChars += truncatedBlock.length
+      continue
     }
-    diffChunks.push(block)
-    totalChars += block.length
+    diffChunks.push(fullBlock)
+    totalChars += fullBlock.length
   }
 
   const prompt = [

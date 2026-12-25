@@ -89,6 +89,8 @@ test('getCommitDiffContext ưu tiên staged và bỏ qua nội dung lockfile l�
   const stagedCtx = await getCommitDiffContext(dir)
   assert.equal(stagedCtx.scope, 'staged')
   assert.equal(stagedCtx.fileCount, 1)
+  assert.ok(stagedCtx.diffText.includes('export const v = 2'))
+  assert.ok(!stagedCtx.diffText.includes('"big":true'))
 
   const prompt = buildCommitPrompt({
     context: stagedCtx,
@@ -118,6 +120,8 @@ test('resolveEffectiveLanguage hỗ trợ đầy đủ ngôn ngữ Orca, tiếng
   assert.equal(SUPPORTED_UI_LANGUAGES.length, 12)
   assert.equal(resolveUiLanguage('auto', 'vi-VN'), 'vi')
   assert.equal(resolveUiLanguage('auto', 'zh-TW'), 'zh-Hant')
+  assert.equal(resolveUiLanguage('auto', 'zh_TW'), 'zh-Hant')
+  assert.equal(resolveUiLanguage('auto', 'pt_BR'), 'pt')
   assert.equal(resolveUiLanguage('auto', 'zh-CN'), 'zh')
   assert.equal(resolveUiLanguage('auto', 'ja-JP'), 'ja')
   assert.equal(resolveUiLanguage('auto', 'unknown-XX'), 'en')
@@ -126,6 +130,7 @@ test('resolveEffectiveLanguage hỗ trợ đầy đủ ngôn ngữ Orca, tiếng
   assert.equal(t('ja', 'tabBranches'), 'ブランチ')
   assert.equal(t('zh', 'tabBranches'), '分支')
   assert.equal(t('en', 'tabChanges', { count: 5 }), 'Changes (5)')
+  assert.equal(t('en', 'confirmDiscardFile', { file: '{repo}-$&', repo: 'demo' }), 'Discard all unstaged changes in "{repo}-$&" (demo)?')
 })
 
 test('resolveEffortForAgent và bộ phân tích danh sách model/effort động từ provider', () => {
@@ -164,7 +169,10 @@ test('resolveEffortForAgent và bộ phân tích danh sách model/effort động
   )
   assert.equal(claudeModels.length, 1)
   assert.equal(claudeModels[0].id, 'sonnet')
-  assert.equal(claudeModels[0].efforts?.length, 5)
+  assert.deepEqual(
+    claudeModels[0].efforts?.map((e) => e.id),
+    ['low', 'medium', 'high', 'xhigh', 'max']
+  )
 
   const codexModels = parseCodexModelsCache(
     JSON.stringify({

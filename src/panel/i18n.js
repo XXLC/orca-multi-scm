@@ -22,7 +22,10 @@ export function resolveUiLanguage(setting, orcaLocale) {
   if (setting && setting !== 'auto' && SUPPORTED_UI_LANGUAGES.includes(setting)) {
     return setting
   }
-  const raw = String(orcaLocale || '').trim().toLowerCase()
+  const raw = String(orcaLocale || '')
+    .trim()
+    .replace(/_/g, '-')
+    .toLowerCase()
   if (!raw) return 'en'
   if (raw.startsWith('zh-hant') || raw === 'zh-tw' || raw === 'zh-hk' || raw === 'zh-mo') {
     return 'zh-Hant'
@@ -1343,11 +1346,9 @@ const CATALOG = {
 
 export function t(lang, key, vars) {
   const dict = CATALOG[lang] || EN
-  let template = dict[key] ?? EN[key] ?? key
-  if (vars) {
-    for (const [k, v] of Object.entries(vars)) {
-      template = template.replaceAll(`{${k}}`, String(v))
-    }
-  }
-  return template
+  const template = dict[key] ?? EN[key] ?? key
+  if (!vars) return template
+  return String(template).replace(/\{([A-Za-z0-9_]+)\}/g, (match, name) =>
+    Object.prototype.hasOwnProperty.call(vars, name) ? String(vars[name]) : match
+  )
 }
