@@ -93,7 +93,7 @@ export async function runGit(
       if (settled) return
       settled = true
       child.kill()
-      reject(new GitCommandError(`Lệnh git quá thời gian chờ (${Math.round(timeoutMs / 1000)} giây): git ${args[0] ?? ''}`))
+      reject(new GitCommandError(`Git command timed out (${Math.round(timeoutMs / 1000)}s): git ${args[0] ?? ''}`))
     }, timeoutMs)
 
     child.stdout.on('data', (chunk: Buffer) => {
@@ -115,10 +115,10 @@ export async function runGit(
       settled = true
       clearTimeout(timer)
       if (err.code === 'ENOENT') {
-        reject(new GitCommandError('Không tìm thấy lệnh git trong PATH của hệ thống.'))
+        reject(new GitCommandError('Git executable not found in system PATH.'))
         return
       }
-      reject(new GitCommandError(`Không thể chạy git: ${err.message}`))
+      reject(new GitCommandError(`Failed to run git: ${err.message}`))
     })
 
     child.on('close', (code) => {
@@ -129,7 +129,7 @@ export async function runGit(
       const stderr = Buffer.concat(stderrChunks).toString('utf8')
       const exitCode = code ?? 1
       if (exitCode !== 0 && !allowFailure) {
-        const cleanErr = stderr.trim() || stdout.trim() || `git thoát với mã lỗi ${exitCode}`
+        const cleanErr = stderr.trim() || stdout.trim() || `git exited with code ${exitCode}`
         reject(new GitCommandError(cleanErr, stderr))
         return
       }
@@ -541,12 +541,12 @@ export async function resolveRepoRoot(inputPath: string): Promise<string> {
   const normalized = normalizeFsPath(inputPath)
   const stat = await fs.stat(normalized).catch(() => null)
   if (!stat || !stat.isDirectory()) {
-    throw new GitCommandError(`Thư mục không tồn tại: ${inputPath}`)
+    throw new GitCommandError(`Directory does not exist: ${inputPath}`)
   }
   const { stdout } = await runGit(normalized, ['rev-parse', '--show-toplevel'])
   const root = stdout.trim()
   if (!root) {
-    throw new GitCommandError(`Thư mục này không phải là kho Git: ${inputPath}`)
+    throw new GitCommandError(`Not a Git repository: ${inputPath}`)
   }
   return normalizeFsPath(root)
 }
@@ -709,20 +709,20 @@ export async function commitChanges(
 ): Promise<string> {
   const trimmed = message.trim()
   if (!trimmed) {
-    throw new GitCommandError('Vui lòng nhập nội dung commit trước khi thực hiện.')
+    throw new GitCommandError('Please enter a commit message first.')
   }
   const args = ['commit', '-F', '-']
   if (options?.amend) {
     args.push('--amend')
   }
   const res = await runGit(repoPath, args, { stdin: `${trimmed}\n`, timeoutMs: 30_000 })
-  return res.stdout.trim() || 'Đã commit thành công.'
+  return res.stdout.trim() || 'Commit created.'
 }
 
 export async function pullRepo(repoPath: string, rebase = false): Promise<string> {
   const args = rebase ? ['pull', '--rebase'] : ['pull']
   const res = await runGit(repoPath, args, { timeoutMs: 60_000 })
-  return res.stdout.trim() || res.stderr.trim() || 'Đã kéo thay đổi mới nhất.'
+  return res.stdout.trim() || res.stderr.trim() || 'Pulled latest changes.'
 }
 
 export async function pushRepo(repoPath: string, setUpstream = false): Promise<string> {
@@ -734,17 +734,17 @@ export async function pushRepo(repoPath: string, setUpstream = false): Promise<s
     const remotes = remotesRes.stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean)
     const remote = remotes.includes('origin') ? 'origin' : remotes[0]
     if (!remote) {
-      throw new GitCommandError('Kho Git này chưa cấu hình remote để đẩy lên.')
+      throw new GitCommandError('No remote is configured for this repository.')
     }
     args.push('-u', remote, branch)
   }
   const res = await runGit(repoPath, args, { timeoutMs: 60_000 })
-  return res.stderr.trim() || res.stdout.trim() || 'Đã đẩy thay đổi lên remote.'
+  return res.stderr.trim() || res.stdout.trim() || 'Pushed changes to remote.'
 }
 
 export async function fetchRepo(repoPath: string): Promise<string> {
   const res = await runGit(repoPath, ['fetch', '--all', '--prune'], { timeoutMs: 60_000 })
-  return res.stderr.trim() || res.stdout.trim() || 'Đã fetch tất cả remote.'
+  return res.stderr.trim() || res.stdout.trim() || 'Fetched all remotes.'
 }
 
 export function parseUnifiedDiff(rawText: string): {
@@ -838,7 +838,7 @@ export async function getFileDiff(
     const repoNormalized = normalizeFsPath(repoPath)
     const relCheck = path.relative(repoNormalized, absPath)
     if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-      throw new GitCommandError('Đường dẫn tệp không nằm trong kho Git.')
+      throw new GitCommandError('File path is outside the Git repository.')
     }
 
     const buf = await fs.readFile(absPath)
@@ -861,7 +861,7 @@ export async function getFileDiff(
         isEmpty: false,
         additions: 0,
         deletions: 0,
-        lines: [{ type: 'meta', text: 'Tệp nhị phân mới (chưa theo dõi).', oldLine: null, newLine: null }]
+        lines: [{ type: 'meta', text: 'New untracked binary file.', oldLine: null, newLine: null }]
       }
     }
 
@@ -869,7 +869,7 @@ export async function getFileDiff(
     const text = buf.subarray(0, MAX_DIFF_CHARS).toString('utf8')
     const fileLines = text.split(/\r?\n/)
     const lines: DiffLine[] = [
-      { type: 'meta', text: `Tệp mới chưa theo dõi: ${filePath}`, oldLine: null, newLine: null },
+      { type: 'meta', text: `New untracked file: ${filePath}`, oldLine: null, newLine: null },
       { type: 'hunk', text: `@@ -0,0 +1,${fileLines.length} @@`, oldLine: null, newLine: null }
     ]
     let additions = 0
@@ -981,29 +981,29 @@ export async function switchBranch(repoPath: string, name: string, isRemote = fa
     })
     if (localCheck.exitCode === 0) {
       await runGit(repoPath, ['switch', localName])
-      return `Đã chuyển sang nhánh ${localName}.`
+      return `Switched to branch ${localName}.`
     }
     await runGit(repoPath, ['switch', '-c', localName, '--track', name])
-    return `Đã tạo và chuyển sang nhánh ${localName} theo dõi ${name}.`
+    return `Created and switched to branch ${localName} tracking ${name}.`
   }
   await runGit(repoPath, ['switch', name])
-  return `Đã chuyển sang nhánh ${name}.`
+  return `Switched to branch ${name}.`
 }
 
 export async function createBranch(repoPath: string, name: string, startPoint?: string): Promise<string> {
   const cleanName = name.trim()
   if (!cleanName) {
-    throw new GitCommandError('Tên nhánh không được để trống.')
+    throw new GitCommandError('Branch name cannot be empty.')
   }
   const args = ['switch', '-c', cleanName]
   if (startPoint?.trim()) args.push(startPoint.trim())
   await runGit(repoPath, args)
-  return `Đã tạo và chuyển sang nhánh ${cleanName}.`
+  return `Created and switched to branch ${cleanName}.`
 }
 
 export async function deleteBranch(repoPath: string, name: string, force = false): Promise<string> {
   await runGit(repoPath, ['branch', force ? '-D' : '-d', name])
-  return `Đã xóa nhánh ${name}.`
+  return `Deleted branch ${name}.`
 }
 
 export async function listStashes(repoPath: string): Promise<StashEntry[]> {
@@ -1030,17 +1030,17 @@ export async function createStash(
   if (includeUntracked) args.push('-u')
   if (message?.trim()) args.push('-m', message.trim())
   const res = await runGit(repoPath, args)
-  return res.stdout.trim() || 'Đã lưu stash.'
+  return res.stdout.trim() || 'Saved stash.'
 }
 
 export async function applyStash(repoPath: string, ref: string, pop: boolean): Promise<string> {
   const res = await runGit(repoPath, ['stash', pop ? 'pop' : 'apply', ref])
-  return res.stdout.trim() || (pop ? `Đã pop ${ref}.` : `Đã áp dụng ${ref}.`)
+  return res.stdout.trim() || (pop ? `Popped ${ref}.` : `Applied ${ref}.`)
 }
 
 export async function dropStash(repoPath: string, ref: string): Promise<string> {
   await runGit(repoPath, ['stash', 'drop', ref])
-  return `Đã xóa ${ref}.`
+  return `Dropped ${ref}.`
 }
 
 export async function listCommits(repoPath: string, limit = 30): Promise<CommitEntry[]> {
@@ -1153,7 +1153,7 @@ export async function getCommitDiffContext(
     : [...parsed.conflicts, ...parsed.unstaged, ...parsed.untracked]
 
   if (activeFiles.length === 0) {
-    throw new GitCommandError('Kho Git này chưa có thay đổi nào để gợi ý nội dung commit.')
+    throw new GitCommandError('No uncommitted changes found in this repository to suggest a commit message.')
   }
 
   const recentRes = await runGit(normalized, ['log', '-n', '5', '--format=%s'], { allowFailure: true })
@@ -1163,11 +1163,11 @@ export async function getCommitDiffContext(
     .filter(Boolean)
 
   const fileSummaryLines = activeFiles.slice(0, 60).map((f) => {
-    const renamePart = f.origPath ? ` (đổi tên từ ${f.origPath})` : ''
+    const renamePart = f.origPath ? ` (renamed from ${f.origPath})` : ''
     return `- [${f.status}] ${f.path}${renamePart}`
   })
   if (activeFiles.length > 60) {
-    fileSummaryLines.push(`- ... và ${activeFiles.length - 60} tệp khác`)
+    fileSummaryLines.push(`- ... and ${activeFiles.length - 60} more files`)
   }
 
   const diffTargets = activeFiles
@@ -1202,9 +1202,9 @@ export async function getCommitDiffContext(
           }
         }
         if (isBinary) {
-          snippets.push(`+++ ${f.path} (tệp nhị phân mới)`)
+          snippets.push(`+++ ${f.path} (new binary file)`)
         } else {
-          snippets.push(`+++ ${f.path} (tệp mới)\n${sample.toString('utf8')}`)
+          snippets.push(`+++ ${f.path} (new file)\n${sample.toString('utf8')}`)
         }
       } catch {
         // Ignore unreadable untracked files
@@ -1216,7 +1216,7 @@ export async function getCommitDiffContext(
   }
 
   if (diffText.length > maxDiffChars) {
-    diffText = `${diffText.slice(0, maxDiffChars)}\n... (đã rút gọn diff do quá dài)`
+    diffText = `${diffText.slice(0, maxDiffChars)}\n... (diff truncated due to size)`
   }
 
   return {
@@ -1226,6 +1226,6 @@ export async function getCommitDiffContext(
     fileCount: activeFiles.length,
     recentCommits,
     fileSummary: fileSummaryLines.join('\n'),
-    diffText: diffText || '(Không có nội dung diff văn bản; chỉ có thay đổi tệp nhị phân hoặc tên tệp.)'
+    diffText: diffText || '(No text diff available; only binary or path-only changes.)'
   }
 }

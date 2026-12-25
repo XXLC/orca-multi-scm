@@ -26,8 +26,8 @@ const AGENT_DEFS: readonly {
     label: 'Claude Code (claude)',
     command: 'claude',
     defaultModels: [
-      { id: 'haiku', label: 'Haiku (nhanh)' },
-      { id: 'sonnet', label: 'Sonnet (cân bằng)' },
+      { id: 'haiku', label: 'Haiku (fast)' },
+      { id: 'sonnet', label: 'Sonnet (balanced)' },
       { id: 'opus', label: 'Opus' }
     ]
   },
@@ -36,7 +36,7 @@ const AGENT_DEFS: readonly {
     label: 'Codex (codex)',
     command: 'codex',
     defaultModels: [
-      { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini (nhanh)' },
+      { id: 'gpt-5.4-mini', label: 'gpt-5.4-mini (fast)' },
       { id: 'gpt-5.4', label: 'gpt-5.4' },
       { id: 'o4-mini', label: 'o4-mini' }
     ]
@@ -57,7 +57,7 @@ const AGENT_DEFS: readonly {
     label: 'CodeWhale / DeepSeek (codewhale)',
     command: 'codewhale',
     defaultModels: [
-      { id: 'deepseek-flash', label: 'deepseek-flash (nhanh)' },
+      { id: 'deepseek-flash', label: 'deepseek-flash (fast)' },
       { id: 'deepseek-v4-pro', label: 'deepseek-v4-pro' }
     ]
   },
@@ -175,7 +175,7 @@ function execProcess(
       child.kill()
       reject(
         new GitCommandError(
-          `Agent phản hồi quá thời gian chờ (${Math.round(options.timeoutMs / 1000)} giây).`
+          `Agent timed out after ${Math.round(options.timeoutMs / 1000)} seconds.`
         )
       )
     }, options.timeoutMs)
@@ -198,7 +198,7 @@ function execProcess(
       if (settled) return
       settled = true
       clearTimeout(timer)
-      reject(new GitCommandError(`Không thể khởi chạy agent: ${err.message}`))
+      reject(new GitCommandError(`Failed to start agent: ${err.message}`))
     })
 
     child.on('close', (code) => {
@@ -312,20 +312,20 @@ export function buildCommitPrompt(params: {
 
   const recentBlock =
     context.recentCommits.length > 0
-      ? `Các commit gần đây của kho:\n${context.recentCommits.map((c) => `- ${c}`).join('\n')}`
+      ? `Recent commits in this repository:\n${context.recentCommits.map((c) => `- ${c}`).join('\n')}`
       : ''
 
-  const extraBlock = extraPrompt?.trim() ? `Yêu cầu bổ sung từ người dùng:\n${extraPrompt.trim()}` : ''
+  const extraBlock = extraPrompt?.trim() ? `Additional user instructions:\n${extraPrompt.trim()}` : ''
 
   return [
-    'Bạn là trợ lý viết Git commit message chính xác dựa trên diff thực tế.',
+    'You are an assistant that writes accurate Git commit messages based on the actual diff.',
     langInstruction,
     styleInstruction,
-    'Quy tắc bắt buộc: chỉ trả về duy nhất nội dung commit thuần văn bản. Không dùng markdown code block (```), không mở đầu hay giải thích thừa, không dùng emoji hay ký hiệu trang trí.',
+    'Strict rules: output ONLY the raw plain-text commit message. Do not wrap in markdown code fences (```), do not add any preamble or explanation, and do not use emojis or decorative symbols.',
     extraBlock,
-    `Kho Git: ${context.repoName} | Nhánh: ${context.branch} | Phạm vi: ${context.scope === 'staged' ? 'Đã stage' : 'Thư mục làm việc'} (${context.fileCount} tệp)`,
+    `Repository: ${context.repoName} | Branch: ${context.branch} | Scope: ${context.scope === 'staged' ? 'Staged changes' : 'Working tree'} (${context.fileCount} files)`,
     recentBlock,
-    `Danh sách tệp thay đổi:\n${context.fileSummary}`,
+    `Changed files:\n${context.fileSummary}`,
     `Diff:\n${context.diffText}`
   ]
     .filter(Boolean)
@@ -371,7 +371,7 @@ export function validateModelName(model: string): string {
   if (!trimmed) return ''
   if (!SAFE_MODEL_RE.test(trimmed)) {
     throw new GitCommandError(
-      'Tên model chứa ký tự không hợp lệ. Chỉ chấp nhận chữ, số và các ký tự . _ : @ / -'
+      'Model name contains invalid characters. Allowed characters: letters, digits, and . _ : @ / -'
     )
   }
   return trimmed
@@ -400,7 +400,7 @@ export async function generateCommitMessage(params: {
     }
     if (!chosenId) {
       throw new GitCommandError(
-        'Không tìm thấy CLI agent nào trong PATH (claude, codex, agy, codewhale, gemini, opencode).'
+        'No supported CLI agent found in PATH (claude, codex, agy, codewhale, gemini, opencode).'
       )
     }
   } else {
@@ -409,13 +409,13 @@ export async function generateCommitMessage(params: {
 
   const def = AGENT_DEFS.find((d) => d.id === chosenId)
   if (!def) {
-    throw new GitCommandError(`Agent không được hỗ trợ: ${params.agent}`)
+    throw new GitCommandError(`Unsupported agent: ${params.agent}`)
   }
 
   const resolved = await resolveCommandForSpawn(def.command)
   if (!resolved) {
     throw new GitCommandError(
-      `Không tìm thấy lệnh "${def.command}" trên máy. Vui lòng cài đặt hoặc chọn agent khác trong cấu hình AI.`
+      `Command "${def.command}" was not found in PATH. Install it or choose another agent in AI Commit Settings.`
     )
   }
 
@@ -440,7 +440,7 @@ export async function generateCommitMessage(params: {
     if (model) args.push('--model', model)
     const res = await execProcess(resolved, args, { cwd: params.cwd, stdin: prompt, timeoutMs })
     if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `claude thoát với mã lỗi ${res.exitCode}`)
+      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `claude exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   } else if (chosenId === 'codex') {
@@ -460,7 +460,7 @@ export async function generateCommitMessage(params: {
       const res = await execProcess(resolved, args, { cwd: params.cwd, stdin: prompt, timeoutMs })
       const fileContent = await fs.readFile(outFile, 'utf8').catch(() => '')
       if (res.exitCode !== 0 && !fileContent.trim()) {
-        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codex thoát với mã lỗi ${res.exitCode}`)
+        throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codex exited with code ${res.exitCode}`)
       }
       rawOutput = fileContent.trim() || res.stdout
     } finally {
@@ -472,7 +472,7 @@ export async function generateCommitMessage(params: {
     args.push('--print', prompt)
     const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
     if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `agy thoát với mã lỗi ${res.exitCode}`)
+      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `agy exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   } else if (chosenId === 'codewhale') {
@@ -481,7 +481,7 @@ export async function generateCommitMessage(params: {
     args.push('--', prompt)
     const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
     if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codewhale thoát với mã lỗi ${res.exitCode}`)
+      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `codewhale exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   } else if (chosenId === 'gemini') {
@@ -490,7 +490,7 @@ export async function generateCommitMessage(params: {
     args.push('-p', prompt)
     const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
     if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `gemini thoát với mã lỗi ${res.exitCode}`)
+      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `gemini exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   } else if (chosenId === 'opencode') {
@@ -499,20 +499,20 @@ export async function generateCommitMessage(params: {
     args.push(prompt)
     const res = await execProcess(resolved, args, { cwd: params.cwd, timeoutMs })
     if (res.exitCode !== 0) {
-      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `opencode thoát với mã lỗi ${res.exitCode}`)
+      throw new GitCommandError(res.stderr.trim() || res.stdout.trim() || `opencode exited with code ${res.exitCode}`)
     }
     rawOutput = res.stdout
   }
 
   const cleaned = sanitizeCommitMessage(rawOutput)
   if (!cleaned) {
-    throw new GitCommandError(`Agent ${chosenId} không trả về nội dung commit nào.`)
+    throw new GitCommandError(`Agent ${chosenId} returned an empty commit message.`)
   }
 
   return {
     message: cleaned,
     agentUsed: chosenId,
-    modelUsed: model || 'mặc định',
+    modelUsed: model || 'default',
     scope: params.context.scope,
     fileCount: params.context.fileCount
   }

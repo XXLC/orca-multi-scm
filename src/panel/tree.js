@@ -84,13 +84,13 @@ export function providerLabel(provider) {
 export function repoStateLabel(state) {
   switch (state) {
     case 'merging':
-      return 'Đang Merge'
+      return 'Merging'
     case 'rebasing':
-      return 'Đang Rebase'
+      return 'Rebasing'
     case 'cherry-picking':
       return 'Cherry-pick'
     case 'reverting':
-      return 'Revert'
+      return 'Reverting'
     default:
       return ''
   }

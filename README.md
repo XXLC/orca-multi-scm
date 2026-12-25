@@ -1,46 +1,69 @@
 # Multi SCM for Orca
 
-Extension quản lý mã nguồn đa kho Git (GitLab, self-hosted GitLab, GitHub, Bitbucket, Azure DevOps, Git) theo phong cách Source Control của VS Code dành cho Orca.
+Languages: **English** | [Tiếng Việt](README.vi.md)
 
-Phù hợp cho các workspace/project dạng thư mục chứa đồng thời nhiều kho Git con mà thanh Source Control mặc định của Orca chỉ xử lý một kho duy nhất.
+A VS Code-style multi-repository Git Source Control panel for Orca. It lets you manage multiple GitLab (including self-hosted GitLab), GitHub, Bitbucket, Azure DevOps, and generic Git repositories inside a single Orca folder workspace or project.
 
-## Tính năng chính
+## Why Multi SCM
 
-- Tự động quét nhiều kho Git trong workspace hiện tại (hỗ trợ cấu hình độ sâu quét và danh sách thư mục bỏ qua trong Cài đặt plugin).
-- Ghim thêm thủ công các kho Git nằm ngoài thư mục quét mặc định.
-- Nhận diện nền tảng remote (GitLab, GitLab nội bộ, GitHub, Bitbucket, Azure DevOps, Git), hỗ trợ nhiều remote trên cùng một kho và mở nhanh kho, commit hoặc trang tạo Merge Request / Pull Request trên trình duyệt.
-- Thao tác đầy đủ theo từng kho:
-  - Stage, Unstage từng tệp hoặc tất cả, Hoàn tác (Discard) có xác nhận nội tuyến.
-  - Commit (hỗ trợ `Ctrl+Enter`, tự lưu nháp nội dung commit theo kho, chế độ Amend), Commit & Push, Pull, Push (tự động đặt upstream khi chưa có), Fetch, Sync.
-  - Gợi ý nội dung commit bằng AI ngay trong khung nhập commit: cho phép cấu hình chọn Agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), chọn hoặc nhập Model tùy ý, chọn ngôn ngữ (Tiếng Việt / English), phong cách (Conventional Commits / Ngắn gọn / Chi tiết) và hướng dẫn bổ sung.
-  - Xem Diff trực tiếp trong panel (hiển thị số dòng cũ/mới, tô màu dòng thêm/xóa) và mở tệp trực tiếp trong Orca Editor.
-  - Quản lý nhánh (chuyển nhánh cục bộ/remote, tạo nhánh mới, xóa nhánh), quản lý Stash (lưu, Pop, Apply, xóa), xem lịch sử commit và chi tiết thay đổi của từng commit.
-- Chuyển đổi chế độ Danh sách phẳng và Cây thư mục, bộ lọc theo nền tảng (GitLab / GitHub / Khác), lọc kho có thay đổi và tìm kiếm nhanh theo tên kho, nhánh hoặc tệp.
-- Thanh trạng thái (Status Bar) hiển thị tổng số kho và số tệp thay đổi.
+Orca's built-in Source Control sidebar targets a single Git repository per workspace. When you open a parent folder workspace containing multiple microservices, libraries, or mixed GitLab and GitHub repositories, Multi SCM automatically discovers every nested repository (and lets you pin external repositories) so you can inspect, stage, diff, commit, branch, stash, sync, and generate AI commit messages for each one in a single right-sidebar panel.
 
-## Cài đặt trên Orca
+## Key Features
 
-### Qua Orca Community Marketplace
+- **Multi-repository discovery and pinning**: Automatically scans subdirectories inside the active local workspace (configurable scan depth and ignored directories) and lets you manually pin additional Git repositories anywhere on disk.
+- **Multi-provider detection**: Identifies GitLab (including self-hosted instances), GitHub, Bitbucket, Azure DevOps, and generic Git remotes, supports multiple remotes per repository, and provides one-click links to open repositories, commits, or new Merge/Pull Request pages in your browser.
+- **Full per-repository Git workflow**:
+  - View Merge Conflicts, Staged Changes, Working Tree Changes, and Untracked files in either **Flat List** or **Compact Folder Tree** mode.
+  - Stage, Unstage (single file or all), Discard tracked changes, or clean untracked files with inline confirmation.
+  - Commit (`Ctrl+Enter`, per-repository draft persistence, `Amend` mode), Commit and Push, Pull, Push (auto-sets upstream when missing), Fetch, Fetch All, and Sync.
+  - Built-in unified **Diff Viewer** (dual line numbers, additions/deletions highlighting, binary and large-diff protection) plus one-click **Open in Orca Editor**.
+  - **Branches** tab with real-time branch search (filter by branch name, remote, commit hash, or subject), switch local/remote branches, create new branches, and delete local branches.
+  - **Stash** tab to save, pop, apply, and drop stashes.
+  - **History** tab to browse recent commits, inspect full commit file lists and diffs, and open commits on the web.
+- **AI commit message suggestions**: Generate commit messages directly from staged (or working-tree) diffs using your preferred CLI agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) and model, with configurable language (`vi` / `en`), style (`conventional`, `concise`, `detailed`), and custom instructions.
+- **Workspace filtering and status bar**: Filter repositories by platform (`All`, `GitLab`, `GitHub`, `Other`), toggle changed-only repositories, search by repo/branch/file path, and monitor total changes in Orca's status bar.
 
-1. Mở **Settings -> Plugins -> Add marketplace** và thêm `https://github.com/stablyai/orca-community-plugins.git` (nhánh `main`).
-2. Tìm **Multi SCM** (`XXLC.multi-scm`) và cài đặt.
+## Installation
 
-### Hoặc cài trực tiếp từ GitHub qua Orca CLI
+### Option 1: Orca Community Marketplace
 
-```sh
-orca plugin install XXLC/orca-multi-scm@v1.0.0 --json
-```
+1. Open **Settings -> Plugins -> Add marketplace** in Orca.
+2. Add `https://github.com/stablyai/orca-community-plugins.git` (branch `main`).
+3. Search for **Multi SCM** (`XXLC.multi-scm`) and install it.
 
-Orca sẽ hiển thị danh sách quyền cần xác nhận kèm mã `--approve <fingerprint>`. Kiểm tra quyền rồi chạy lại lệnh kèm mã đó để kích hoạt.
-
-## Phát triển và kiểm thử
+### Option 2: Install via Orca CLI
 
 ```sh
-orca plugin validate . --json
-orca plugin test . --json
-orca plugin check . --json
+orca plugin install XXLC/orca-multi-scm@v1.2.0 --json
 ```
 
-## Giấy phép
+Orca will display the exact execution profile, capabilities, and an `--approve <fingerprint>` command. Review the requested permissions and re-run with the provided `--approve` flag to enable the plugin.
 
-MIT License. Xem chi tiết tại tệp `LICENSE`.
+## Permissions Overview
+
+Multi SCM uses the `trusted-worker` execution profile to execute local `git` commands and optional AI agent CLIs. It requests only 4 capabilities:
+
+- `workspace:read`: Read active workspace paths and react to workspace switches.
+- `workspace:write`: Open changed files directly in Orca's editor (`editor.open`).
+- `storage:own`: Persist pinned repositories, collapsed states, and per-repository commit drafts.
+- `settings:own`: Read and write the plugin's own settings.
+
+See [Configuration and Permissions](docs/CONFIGURATION.md) for full details.
+
+## Documentation
+
+| Topic | English | Tiếng Việt |
+| --- | --- | --- |
+| User Guide | [docs/USAGE.md](docs/USAGE.md) | [docs/vi/HUONG-DAN-SU-DUNG.md](docs/vi/HUONG-DAN-SU-DUNG.md) |
+| Configuration and Permissions | [docs/CONFIGURATION.md](docs/CONFIGURATION.md) | [docs/vi/CAU-HINH.md](docs/vi/CAU-HINH.md) |
+| Development and Architecture | [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | [docs/vi/PHAT-TRIEN.md](docs/vi/PHAT-TRIEN.md) |
+
+## Requirements
+
+- Orca `>= 1.4.291`
+- `git` available in `PATH`
+- Optional: one or more supported CLI agents in `PATH` (`claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) to use AI commit message suggestions
+
+## License
+
+MIT License. See [LICENSE](LICENSE).

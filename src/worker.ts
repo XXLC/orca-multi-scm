@@ -72,7 +72,7 @@ const DEFAULT_SETTINGS: ScmSettings = {
   defaultViewMode: 'list',
   commitAgent: 'auto',
   commitModel: '',
-  commitLanguage: 'vi',
+  commitLanguage: 'en',
   commitStyle: 'conventional',
   commitExtraPrompt: ''
 }
@@ -92,7 +92,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
     const raw = await orca.settings.get()
     const rawAgent = typeof raw.commitAgent === 'string' ? (raw.commitAgent as CommitAgentId) : 'auto'
     const commitAgent: CommitAgentId = VALID_AGENTS.has(rawAgent) ? rawAgent : 'auto'
-    const commitLanguage: CommitLanguage = raw.commitLanguage === 'en' ? 'en' : 'vi'
+    const commitLanguage: CommitLanguage = raw.commitLanguage === 'vi' ? 'vi' : 'en'
     const commitStyle: CommitStyle =
       raw.commitStyle === 'concise' || raw.commitStyle === 'detailed' ? raw.commitStyle : 'conventional'
     return {
@@ -144,7 +144,7 @@ async function resolveActiveWorkspace(orca: OrcaWorkerApi): Promise<{
     return {
       workspace: {
         workspaceId: null,
-        displayName: 'Chưa chọn workspace',
+        displayName: 'No workspace selected',
         path: null,
         isLocal: true,
         hostId: null
@@ -195,21 +195,22 @@ async function updateStatusBar(orca: OrcaWorkerApi, state: ScmWorkspaceState): P
   const repoCount = state.repos.length
   let text = 'SCM'
   let tone: 'neutral' | 'accent' | 'warning' = 'neutral'
-  let tooltip = 'Multi SCM: chưa có kho Git nào trong workspace hiện tại'
+  let tooltip = 'Multi SCM: no Git repositories detected in the active workspace'
 
   if (repoCount > 0) {
+    const repoWord = repoCount === 1 ? 'repo' : 'repos'
     if (state.totalConflicts > 0) {
-      text = `SCM: ${repoCount} kho | ${state.totalConflicts} xung đột`
+      text = `SCM: ${repoCount} ${repoWord} | ${state.totalConflicts} conflicts`
       tone = 'warning'
-      tooltip = `Multi SCM: ${repoCount} kho Git, ${state.totalConflicts} xung đột, ${state.totalChanges} tệp thay đổi. Nhấp để làm mới.`
+      tooltip = `Multi SCM: ${repoCount} ${repoWord}, ${state.totalConflicts} conflicts, ${state.totalChanges} changed files. Click to refresh.`
     } else if (state.totalChanges > 0) {
-      text = `SCM: ${repoCount} kho | ${state.totalChanges} thay đổi`
+      text = `SCM: ${repoCount} ${repoWord} | ${state.totalChanges} changes`
       tone = 'accent'
-      tooltip = `Multi SCM: ${repoCount} kho Git, ${state.totalChanges} tệp thay đổi. Nhấp để làm mới.`
+      tooltip = `Multi SCM: ${repoCount} ${repoWord}, ${state.totalChanges} changed files. Click to refresh.`
     } else {
-      text = `SCM: ${repoCount} kho | sạch`
+      text = `SCM: ${repoCount} ${repoWord} | clean`
       tone = 'neutral'
-      tooltip = `Multi SCM: ${repoCount} kho Git, không có thay đổi chưa commit. Nhấp để làm mới.`
+      tooltip = `Multi SCM: ${repoCount} ${repoWord}, no uncommitted changes. Click to refresh.`
     }
   }
 
@@ -350,13 +351,13 @@ function configureAutoRefresh(orca: OrcaWorkerApi, seconds: number): void {
         orca.panels.post('scm.stateUpdated', state)
       })
       .catch((err) => {
-        orca.log(`Lỗi tự động làm mới: ${err instanceof Error ? err.message : String(err)}`)
+        orca.log(`Auto-refresh error: ${err instanceof Error ? err.message : String(err)}`)
       })
   }, seconds * 1000)
 }
 
 export default function activate(orca: OrcaWorkerApi): void {
-  orca.log('Multi SCM worker đã khởi động.')
+  orca.log('Multi SCM worker started.')
 
   async function broadcastRefresh(forceRescan: boolean): Promise<ScmWorkspaceState> {
     const state = await scanWorkspaceState(orca, { forceRescan })
@@ -393,7 +394,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   orca.commands.register('multi-scm.refresh', async () => {
     const state = await broadcastRefresh(true)
-    return `Multi SCM: đã làm mới ${state.repos.length} kho Git (${state.totalChanges} thay đổi).`
+    return `Multi SCM: refreshed ${state.repos.length} Git repositories (${state.totalChanges} changes).`
   })
 
   orca.commands.register('multi-scm.fetchAll', async () => {
@@ -410,9 +411,9 @@ export default function activate(orca: OrcaWorkerApi): void {
     })
     await broadcastRefresh(false)
     if (failed.length > 0) {
-      return `Fetch xong ${fetched}/${current.repos.length} kho. Lỗi: ${failed.join('; ')}`
+      return `Fetched ${fetched}/${current.repos.length} repositories. Errors: ${failed.join('; ')}`
     }
-    return `Đã fetch thành công ${fetched} kho Git.`
+    return `Fetched ${fetched} Git repositories successfully.`
   })
 
   const handle: OrcaWorkerApi['panels']['handle'] = ((name: string, fn: (input: unknown, ctx: unknown) => unknown) => {
@@ -462,36 +463,36 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   handle('scm.stage', async ({ repoPath, paths }) => {
     await stageFiles(repoPath, paths)
-    return buildSingleRepoResult(orca, repoPath, `Đã stage ${paths.length} tệp.`)
+    return buildSingleRepoResult(orca, repoPath, `Staged ${paths.length} file(s).`)
   })
 
   handle('scm.unstage', async ({ repoPath, paths }) => {
     await unstageFiles(repoPath, paths)
-    return buildSingleRepoResult(orca, repoPath, `Đã bỏ stage ${paths.length} tệp.`)
+    return buildSingleRepoResult(orca, repoPath, `Unstaged ${paths.length} file(s).`)
   })
 
   handle('scm.stageAll', async ({ repoPath }) => {
     await stageAll(repoPath)
-    return buildSingleRepoResult(orca, repoPath, 'Đã stage tất cả thay đổi.')
+    return buildSingleRepoResult(orca, repoPath, 'Staged all changes.')
   })
 
   handle('scm.unstageAll', async ({ repoPath }) => {
     await unstageAll(repoPath)
-    return buildSingleRepoResult(orca, repoPath, 'Đã bỏ stage tất cả tệp.')
+    return buildSingleRepoResult(orca, repoPath, 'Unstaged all files.')
   })
 
   handle('scm.discard', async ({ repoPath, entries }) => {
     await discardFiles(repoPath, entries)
-    return buildSingleRepoResult(orca, repoPath, `Đã hoàn tác ${entries.length} tệp.`)
+    return buildSingleRepoResult(orca, repoPath, `Discarded ${entries.length} file(s).`)
   })
 
   handle('scm.commit', async ({ repoPath, message, amend, pushAfter }) => {
     await commitChanges(repoPath, message, { amend })
-    let text = amend ? 'Đã sửa commit gần nhất.' : 'Đã tạo commit mới.'
+    let text = amend ? 'Amended latest commit.' : 'Created new commit.'
     if (pushAfter) {
       const preSnap = await getRepoSnapshot(repoPath, null, false)
       await pushRepo(repoPath, !preSnap.upstream)
-      text = `${text} Đã đẩy lên remote.`
+      text = `${text} Pushed to remote.`
     }
     return buildSingleRepoResult(orca, repoPath, text)
   })
@@ -515,7 +516,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     await pullRepo(repoPath, false)
     const snap = await getRepoSnapshot(repoPath, null, false)
     await pushRepo(repoPath, !snap.upstream)
-    return buildSingleRepoResult(orca, repoPath, 'Đã đồng bộ (Pull và Push) thành công.')
+    return buildSingleRepoResult(orca, repoPath, 'Synced (pull and push) successfully.')
   })
 
   handle('scm.fetchAll', async () => {
@@ -540,7 +541,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
   handle('scm.openFile', async ({ repoPath, filePath }) => {
     if (!orca.host.has('editor.open')) {
-      return { opened: false, message: 'Phiên bản Orca này chưa hỗ trợ mở tệp trực tiếp.' }
+      return { opened: false, message: 'This Orca version does not support opening files directly.' }
     }
     const { workspace, allWorkspaces } = await resolveActiveWorkspace(orca)
     const absFile = normalizeFsPath(path.resolve(repoPath, filePath))
@@ -570,7 +571,7 @@ export default function activate(orca: OrcaWorkerApi): void {
 
     return {
       opened: false,
-      message: 'Tệp thuộc kho Git ghim bên ngoài các workspace hiện có của Orca nên chưa thể mở bằng editor.open.'
+      message: 'This file belongs to a pinned repository outside open Orca workspaces and cannot be opened via editor.open.'
     }
   })
 

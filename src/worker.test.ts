@@ -186,9 +186,9 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   const afterUnpin = await worker.request('scm.unpinRepo', { repoPath: externalRepo })
   assert.equal(afterUnpin.repos.length, 2)
 
-  // Chạy command làm mới
+  // Run refresh command
   const cmdOut = await worker.command('multi-scm.refresh')
-  assert.ok(typeof cmdOut === 'string' && cmdOut.includes('2 kho Git'))
+  assert.ok(typeof cmdOut === 'string' && cmdOut.includes('2 Git repositories'))
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()

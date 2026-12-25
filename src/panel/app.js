@@ -182,7 +182,7 @@ async function loadWorkspaceState(forceRescan = false) {
       state.uiState.viewMode = ws.settings.defaultViewMode || 'list'
     }
   } catch (err) {
-    showToast(`Không thể tải trạng thái Git: ${err?.message || err}`, 'error', 6000)
+    showToast(`Failed to load Git status: ${err?.message || err}`, 'error', 6000)
   } finally {
     state.loading = false
     render()
@@ -250,10 +250,10 @@ async function openExternalUrl(url) {
   try {
     const res = await orca.shell.openExternal(url)
     if (!res.opened && res.reason === 'consent-unavailable') {
-      showToast('Không thể mở liên kết khi cửa sổ Orca đang ẩn.', 'warning')
+      showToast('Cannot open external links while the Orca window is hidden.', 'warning')
     }
   } catch (err) {
-    showToast(`Không mở được liên kết: ${err?.message || err}`, 'error')
+    showToast(`Failed to open link: ${err?.message || err}`, 'error')
   }
 }
 
@@ -264,18 +264,18 @@ async function openFileInOrca(repo, filePath) {
       showToast(res.message, 'warning', 5000)
     }
   } catch (err) {
-    showToast(`Không mở được tệp: ${err?.message || err}`, 'error')
+    showToast(`Failed to open file: ${err?.message || err}`, 'error')
   }
 }
 
 function renderDiffTable(lines, truncated, binary) {
   const wrap = makeEl('div')
   if (truncated) {
-    const notice = makeEl('div', 'toast-bar', 'Nội dung diff quá lớn, đã rút gọn hiển thị để đảm bảo hiệu năng.')
+    const notice = makeEl('div', 'toast-bar', 'Diff output was truncated for performance.')
     wrap.appendChild(notice)
   }
   if (lines.length === 0) {
-    wrap.appendChild(makeEl('div', 'empty-state', binary ? 'Tệp nhị phân.' : 'Không có khác biệt để hiển thị.'))
+    wrap.appendChild(makeEl('div', 'empty-state', binary ? 'Binary file.' : 'No diff to display.'))
     return wrap
   }
 
@@ -302,18 +302,18 @@ function renderDiffTable(lines, truncated, binary) {
 async function openFileDiff(repo, file) {
   el.diffOverlay.classList.remove('hidden')
   el.diffTitle.textContent = file.path
-  el.diffSubtitle.textContent = `${repo.name} (${file.section === 'staged' ? 'Đã Stage' : 'Thư mục làm việc'})`
+  el.diffSubtitle.textContent = `${repo.name} (${file.section === 'staged' ? 'Staged' : 'Working Tree'})`
   el.diffActions.innerHTML = ''
   el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Đang tải nội dung diff...'))
+  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Loading diff...'))
 
   const staged = file.section === 'staged'
   const untracked = file.section === 'untracked'
 
-  const openEditorBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Mở tệp')
+  const openEditorBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Open File')
   openEditorBtn.addEventListener('click', () => void openFileInOrca(repo, file.path))
 
-  const stageToggleBtn = makeEl('button', 'btn btn-xs', staged ? 'Bỏ Stage' : 'Stage')
+  const stageToggleBtn = makeEl('button', 'btn btn-xs', staged ? 'Unstage' : 'Stage')
   stageToggleBtn.addEventListener('click', async () => {
     await runRepoAction(repo, () =>
       staged
@@ -323,7 +323,7 @@ async function openFileDiff(repo, file) {
     closeDiffOverlay()
   })
 
-  const closeBtn = makeIconBtn('close', 'Đóng', closeDiffOverlay)
+  const closeBtn = makeIconBtn('close', 'Close', closeDiffOverlay)
   el.diffActions.append(openEditorBtn, stageToggleBtn, closeBtn)
 
   try {
@@ -333,12 +333,12 @@ async function openFileDiff(repo, file) {
       staged,
       untracked
     })
-    el.diffSubtitle.textContent = `${repo.name} | ${staged ? 'Đã Stage' : 'Chưa Stage'} | +${diff.additions} -${diff.deletions}`
+    el.diffSubtitle.textContent = `${repo.name} | ${staged ? 'Staged' : 'Unstaged'} | +${diff.additions} -${diff.deletions}`
     el.diffContent.innerHTML = ''
     el.diffContent.appendChild(renderDiffTable(diff.lines, diff.truncated, diff.binary))
   } catch (err) {
     el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', `Lỗi đọc diff: ${err?.message || err}`))
+    el.diffContent.appendChild(makeEl('div', 'error-note', `Failed to load diff: ${err?.message || err}`))
   }
 }
 
@@ -348,14 +348,14 @@ async function openCommitDetail(repo, commit) {
   el.diffSubtitle.textContent = `${repo.name} | ${commit.author} | ${commit.relativeDate}`
   el.diffActions.innerHTML = ''
   el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Đang tải chi tiết commit...'))
+  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Loading commit details...'))
 
   if (commit.webUrl) {
-    const webBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Mở trên Web')
+    const webBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Open on Web')
     webBtn.addEventListener('click', () => void openExternalUrl(commit.webUrl))
     el.diffActions.appendChild(webBtn)
   }
-  el.diffActions.appendChild(makeIconBtn('close', 'Đóng', closeDiffOverlay))
+  el.diffActions.appendChild(makeIconBtn('close', 'Close', closeDiffOverlay))
 
   try {
     const detail = await orca.plugin.request('scm.commits.detail', {
@@ -377,7 +377,7 @@ async function openCommitDetail(repo, commit) {
     el.diffContent.appendChild(renderDiffTable(detail.diffLines, detail.truncated, false))
   } catch (err) {
     el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', `Lỗi đọc commit: ${err?.message || err}`))
+    el.diffContent.appendChild(makeEl('div', 'error-note', `Failed to load commit: ${err?.message || err}`))
   }
 }
 
@@ -388,7 +388,7 @@ function closeDiffOverlay() {
 function renderTopbar() {
   const ws = state.workspaceState
   if (!ws) {
-    el.workspaceTitle.textContent = state.loading ? 'Đang quét kho Git...' : 'Multi SCM'
+    el.workspaceTitle.textContent = state.loading ? 'Scanning Git repositories...' : 'Multi SCM'
     el.workspaceSummary.textContent = '...'
     return
   }
@@ -396,21 +396,22 @@ function renderTopbar() {
   el.workspaceTitle.textContent = ws.workspace.displayName || 'Workspace'
   el.workspaceTitle.title = ws.workspace.path || ''
   const repoCount = ws.repos.length
+  const repoWord = repoCount === 1 ? 'repo' : 'repos'
   const changeCount = ws.totalChanges
   el.workspaceSummary.textContent =
-    changeCount > 0 ? `${repoCount} kho | ${changeCount} thay đổi` : `${repoCount} kho | sạch`
+    changeCount > 0 ? `${repoCount} ${repoWord} | ${changeCount} changes` : `${repoCount} ${repoWord} | clean`
 
   el.btnViewMode.innerHTML = createSvgIcon(state.uiState.viewMode === 'tree' ? 'tree' : 'list')
   el.btnViewMode.classList.toggle('active', state.uiState.viewMode === 'tree')
   el.btnViewMode.title =
     state.uiState.viewMode === 'tree'
-      ? 'Đang xem dạng cây thư mục (nhấp để chuyển danh sách phẳng)'
-      : 'Đang xem dạng danh sách phẳng (nhấp để chuyển cây thư mục)'
+      ? 'Viewing as Folder Tree (click to switch to Flat List)'
+      : 'Viewing as Flat List (click to switch to Folder Tree)'
 
   el.btnOnlyChanged.classList.toggle('active', Boolean(state.uiState.onlyChanged))
   el.btnOnlyChanged.title = state.uiState.onlyChanged
-    ? 'Đang chỉ hiện kho có thay đổi (nhấp để hiện tất cả)'
-    : 'Chỉ hiện kho có thay đổi'
+    ? 'Showing only repositories with changes (click to show all)'
+    : 'Show only repositories with changes'
 
   const chips = el.providerTabs.querySelectorAll('.filter-chip')
   for (const chip of chips) {
@@ -435,11 +436,11 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
   }
 
   const actions = makeEl('div', 'file-actions')
-  actions.appendChild(makeIconBtn('file', 'Mở tệp trong Orca Editor', () => openFileInOrca(repo, file.path)))
+  actions.appendChild(makeIconBtn('file', 'Open file in Orca Editor', () => openFileInOrca(repo, file.path)))
 
   if (file.section === 'staged') {
     actions.appendChild(
-      makeIconBtn('minus', 'Bỏ Stage', () =>
+      makeIconBtn('minus', 'Unstage file', () =>
         runRepoAction(repo, () => orca.plugin.request('scm.unstage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
@@ -447,11 +448,11 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
     )
   } else {
     actions.appendChild(
-      makeIconBtn('undo', file.section === 'untracked' ? 'Xóa tệp mới chưa theo dõi' : 'Hoàn tác thay đổi', () => {
+      makeIconBtn('undo', file.section === 'untracked' ? 'Delete untracked file' : 'Discard changes', () => {
         const prompt =
           file.section === 'untracked'
-            ? `Xóa vĩnh viễn tệp mới "${file.path}" trong ${repo.name}?`
-            : `Hoàn tác mọi thay đổi chưa stage của "${file.path}" trong ${repo.name}?`
+            ? `Permanently delete untracked file "${file.path}" in ${repo.name}?`
+            : `Discard all unstaged changes in "${file.path}" (${repo.name})?`
         askConfirm(prompt, () =>
           runRepoAction(repo, () =>
             orca.plugin.request('scm.discard', {
@@ -463,7 +464,7 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
       })
     )
     actions.appendChild(
-      makeIconBtn('plus', 'Stage tệp', () =>
+      makeIconBtn('plus', 'Stage file', () =>
         runRepoAction(repo, () => orca.plugin.request('scm.stage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
@@ -523,7 +524,7 @@ function renderFileSection(repo, title, files, sectionActions) {
       makeEl(
         'div',
         'clean-note',
-        `Đang hiển thị ${limit}/${files.length} tệp. Dùng ô tìm kiếm phía trên để lọc nhanh.`
+        `Showing ${limit} of ${files.length} files. Use the search bar above to narrow results.`
       )
     )
   }
@@ -536,7 +537,7 @@ function renderChangesTab(repo) {
   const isBusy = state.busyRepos.has(repo.id)
 
   if (repo.error) {
-    panel.appendChild(makeEl('div', 'error-note', `Lỗi đọc kho Git: ${repo.error}`))
+    panel.appendChild(makeEl('div', 'error-note', `Failed to read repository: ${repo.error}`))
     return panel
   }
 
@@ -549,17 +550,17 @@ function renderChangesTab(repo) {
   const suggestBtn = makeEl('button', 'btn btn-ghost btn-xs')
   suggestBtn.type = 'button'
   suggestBtn.disabled = isBusy || isSuggesting || repo.totalChanges === 0
-  suggestBtn.title = `Gợi ý nội dung commit bằng AI (${aiSummary})`
-  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? 'Đang gợi ý...' : 'Gợi ý AI'}</span>`
+  suggestBtn.title = `Generate commit message with AI (${aiSummary})`
+  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? 'Generating...' : 'AI Suggest'}</span>`
   suggestBtn.addEventListener('click', () => void suggestCommitForRepo(repo))
 
-  const aiSettingsBtn = makeIconBtn('settings', `Cấu hình Agent và Model (${aiSummary})`, () => openAiModal())
+  const aiSettingsBtn = makeIconBtn('settings', `Configure Agent and Model (${aiSummary})`, () => openAiModal())
   aiLeft.append(suggestBtn, aiSettingsBtn)
   aiRow.append(aiLeft, makeEl('span', 'ai-badge-text mono', aiSummary))
 
   const textarea = document.createElement('textarea')
   textarea.className = 'commit-input'
-  textarea.placeholder = `Nội dung commit cho ${repo.name} (Ctrl+Enter để commit)...`
+  textarea.placeholder = `Commit message for ${repo.name} (Ctrl+Enter to commit)...`
   textarea.value = state.uiState.drafts[repo.id] || ''
   textarea.disabled = isBusy || isSuggesting
   textarea.addEventListener('input', () => {
@@ -571,7 +572,7 @@ function renderChangesTab(repo) {
   const doCommit = async (pushAfter) => {
     const msg = (state.uiState.drafts[repo.id] || '').trim()
     if (!msg) {
-      showToast(`${repo.name}: Vui lòng nhập nội dung commit.`, 'warning')
+      showToast(`${repo.name}: Please enter a commit message.`, 'warning')
       textarea.focus()
       return
     }
@@ -628,24 +629,24 @@ function renderChangesTab(repo) {
   panel.appendChild(commitBox)
 
   if (repo.totalChanges === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Không có thay đổi chưa commit trong kho này.'))
+    panel.appendChild(makeEl('div', 'clean-note', 'No uncommitted changes in this repository.'))
     return panel
   }
 
-  const conflictSection = renderFileSection(repo, 'Xung đột Merge', repo.conflicts, [])
+  const conflictSection = renderFileSection(repo, 'Merge Conflicts', repo.conflicts, [])
   if (conflictSection) panel.appendChild(conflictSection)
 
-  const stagedSection = renderFileSection(repo, 'Đã Stage', repo.staged, [
-    makeIconBtn('minus', 'Bỏ stage tất cả', () =>
+  const stagedSection = renderFileSection(repo, 'Staged Changes', repo.staged, [
+    makeIconBtn('minus', 'Unstage all changes', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.unstageAll', { repoPath: repo.path }))
     )
   ])
   if (stagedSection) panel.appendChild(stagedSection)
 
   const workingFiles = [...repo.unstaged, ...repo.untracked]
-  const changesSection = renderFileSection(repo, 'Thay đổi', workingFiles, [
-    makeIconBtn('undo', 'Hoàn tác tất cả thay đổi chưa stage', () => {
-      askConfirm(`Hoàn tác toàn bộ ${workingFiles.length} tệp chưa stage trong ${repo.name}?`, () =>
+  const changesSection = renderFileSection(repo, 'Changes', workingFiles, [
+    makeIconBtn('undo', 'Discard all unstaged changes', () => {
+      askConfirm(`Discard all ${workingFiles.length} unstaged file(s) in ${repo.name}?`, () =>
         runRepoAction(repo, () =>
           orca.plugin.request('scm.discard', {
             repoPath: repo.path,
@@ -654,7 +655,7 @@ function renderChangesTab(repo) {
         )
       )
     }),
-    makeIconBtn('plus', 'Stage tất cả', () =>
+    makeIconBtn('plus', 'Stage all changes', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.stageAll', { repoPath: repo.path }))
     )
   ])
@@ -671,8 +672,8 @@ function renderBranchesTab(repo) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'text-input'
-  input.placeholder = 'Tên nhánh mới (ví dụ: feat/login)...'
-  const createBtn = makeEl('button', 'btn btn-primary btn-xs', 'Tạo nhánh')
+  input.placeholder = 'New branch name (e.g., feat/login)...'
+  const createBtn = makeEl('button', 'btn btn-primary btn-xs', 'Create')
   createBtn.type = 'button'
   const submitCreate = () => {
     const name = input.value.trim()
@@ -695,7 +696,7 @@ function renderBranchesTab(repo) {
     const mrBtn = makeEl(
       'button',
       'btn btn-ghost btn-xs',
-      repo.primaryProvider === 'gitlab' ? 'Tạo Merge Request trên GitLab' : 'Tạo Pull Request trên Web'
+      repo.primaryProvider === 'gitlab' ? 'Create Merge Request on GitLab' : 'Create Pull Request on Web'
     )
     mrBtn.type = 'button'
     mrBtn.addEventListener('click', () => void openExternalUrl(repo.newMrUrl))
@@ -705,18 +706,17 @@ function renderBranchesTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.branches)
   const errText = data.errorTabs?.branches
   if (errText) {
-    const errBox = makeEl('div', 'error-note', `Lỗi tải nhánh: ${errText}`)
-    panel.appendChild(errBox)
+    panel.appendChild(makeEl('div', 'error-note', `Failed to load branches: ${errText}`))
   }
 
   if (isLoading && !data.branches) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Đang tải danh sách nhánh...'))
+    panel.appendChild(makeEl('div', 'clean-note', 'Loading branches...'))
     return panel
   }
 
   const branches = data.branches || []
   if (branches.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Chưa có nhánh nào.'))
+    panel.appendChild(makeEl('div', 'clean-note', 'No branches found.'))
     return panel
   }
 
@@ -724,8 +724,8 @@ function renderBranchesTab(repo) {
   const searchInput = document.createElement('input')
   searchInput.type = 'search'
   searchInput.className = 'search-input'
-  searchInput.placeholder = `Tìm trong ${branches.length} nhánh (tên nhánh, remote, commit)...`
-  searchInput.setAttribute('aria-label', 'Tìm nhánh')
+  searchInput.placeholder = `Search ${branches.length} branches (name, remote, commit)...`
+  searchInput.setAttribute('aria-label', 'Search branches')
   searchInput.value = state.branchSearchByRepo.get(repo.id) || ''
   const countPill = makeEl('span', 'pill pill-muted branch-count-pill')
   searchWrap.append(searchInput, countPill)
@@ -740,14 +740,14 @@ function renderBranchesTab(repo) {
       : `${branches.length}`
 
     if (filtered.length === 0) {
-      list.appendChild(makeEl('div', 'clean-note', `Không tìm thấy nhánh khớp "${queryText.trim()}".`))
+      list.appendChild(makeEl('div', 'clean-note', `No branches matching "${queryText.trim()}".`))
       return
     }
 
     for (const b of filtered) {
       const row = makeEl('div', 'sub-row')
       const main = makeEl('div', 'sub-row-main')
-      const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? `${b.name} (hiện tại)` : b.name)
+      const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? `${b.name} (current)` : b.name)
       const metaParts = [b.commitHash, b.commitDate, b.commitSubject].filter(Boolean)
       const meta = makeEl('div', 'sub-row-meta', metaParts.join(' | '))
       main.append(title, meta)
@@ -757,7 +757,7 @@ function renderBranchesTab(repo) {
         actions.appendChild(makeEl('span', 'pill pill-muted', b.remoteName || 'remote'))
       }
       if (!b.isCurrent) {
-        const swBtn = makeEl('button', 'btn btn-xs', 'Chuyển')
+        const swBtn = makeEl('button', 'btn btn-xs', 'Switch')
         swBtn.type = 'button'
         swBtn.addEventListener('click', () =>
           void runRepoAction(
@@ -770,8 +770,8 @@ function renderBranchesTab(repo) {
 
         if (!b.isRemote) {
           actions.appendChild(
-            makeIconBtn('trash', `Xóa nhánh ${b.name}`, () => {
-              askConfirm(`Xóa nhánh cục bộ "${b.name}" trong ${repo.name}?`, () =>
+            makeIconBtn('trash', `Delete branch ${b.name}`, () => {
+              askConfirm(`Delete local branch "${b.name}" in ${repo.name}?`, () =>
                 runRepoAction(
                   repo,
                   () => orca.plugin.request('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
@@ -813,8 +813,8 @@ function renderStashesTab(repo) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'text-input'
-  input.placeholder = 'Ghi chú stash (không bắt buộc)...'
-  const saveBtn = makeEl('button', 'btn btn-primary btn-xs', 'Lưu Stash')
+  input.placeholder = 'Stash message (optional)...'
+  const saveBtn = makeEl('button', 'btn btn-primary btn-xs', 'Save Stash')
   saveBtn.type = 'button'
   saveBtn.addEventListener('click', () => {
     void runRepoAction(
@@ -835,17 +835,17 @@ function renderStashesTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.stashes)
   const errText = data.errorTabs?.stashes
   if (errText) {
-    panel.appendChild(makeEl('div', 'error-note', `Lỗi tải stash: ${errText}`))
+    panel.appendChild(makeEl('div', 'error-note', `Failed to load stashes: ${errText}`))
   }
 
   if (isLoading && !data.stashes) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Đang tải danh sách stash...'))
+    panel.appendChild(makeEl('div', 'clean-note', 'Loading stashes...'))
     return panel
   }
 
   const stashes = data.stashes || []
   if (stashes.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Chưa có stash nào trong kho này.'))
+    panel.appendChild(makeEl('div', 'clean-note', 'No stashes in this repository.'))
     return panel
   }
 
@@ -879,8 +879,8 @@ function renderStashesTab(repo) {
     actions.append(
       popBtn,
       applyBtn,
-      makeIconBtn('trash', `Xóa ${s.ref}`, () => {
-        askConfirm(`Xóa vĩnh viễn ${s.ref} trong ${repo.name}?`, () =>
+      makeIconBtn('trash', `Drop ${s.ref}`, () => {
+        askConfirm(`Permanently drop ${s.ref} in ${repo.name}?`, () =>
           runRepoAction(
             repo,
             () => orca.plugin.request('scm.stashes.drop', { repoPath: repo.path, ref: s.ref }),
@@ -903,17 +903,17 @@ function renderCommitsTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.commits)
   const errText = data.errorTabs?.commits
   if (errText) {
-    panel.appendChild(makeEl('div', 'error-note', `Lỗi tải lịch sử commit: ${errText}`))
+    panel.appendChild(makeEl('div', 'error-note', `Failed to load commit history: ${errText}`))
   }
 
   if (isLoading && !data.commits) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Đang tải lịch sử commit...'))
+    panel.appendChild(makeEl('div', 'clean-note', 'Loading commit history...'))
     return panel
   }
 
   const commits = data.commits || []
   if (commits.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Kho chưa có commit nào.'))
+    panel.appendChild(makeEl('div', 'clean-note', 'No commits in this repository yet.'))
     return panel
   }
 
@@ -933,7 +933,7 @@ function renderCommitsTab(repo) {
       actions.appendChild(makeEl('span', 'pill pill-muted mono', c.refs[0]))
     }
     if (c.webUrl) {
-      actions.appendChild(makeIconBtn('external', 'Mở commit trên trình duyệt', () => openExternalUrl(c.webUrl)))
+      actions.appendChild(makeIconBtn('external', 'Open commit in browser', () => openExternalUrl(c.webUrl)))
     }
     row.append(main, actions)
     list.appendChild(row)
@@ -974,7 +974,7 @@ function renderRepoCard(repo) {
   topRow.appendChild(toggleBtn)
 
   if (repo.conflicts.length > 0) {
-    topRow.appendChild(makeEl('span', 'pill pill-danger', `${repo.conflicts.length} xung đột`))
+    topRow.appendChild(makeEl('span', 'pill pill-danger', `${repo.conflicts.length} conflicts`))
   }
   if (repo.totalChanges > 0) {
     topRow.appendChild(makeEl('span', 'pill pill-muted', String(repo.totalChanges)))
@@ -992,13 +992,13 @@ function renderRepoCard(repo) {
   }
 
   if (repo.pinned) {
-    badges.appendChild(makeEl('span', 'pill pill-muted', 'Ghim'))
+    badges.appendChild(makeEl('span', 'pill pill-muted', 'Pinned'))
   }
 
   const branchBtn = document.createElement('button')
   branchBtn.type = 'button'
   branchBtn.className = 'branch-pill'
-  branchBtn.title = repo.upstream ? `Nhánh ${repo.branch} -> ${repo.upstream}` : `Nhánh ${repo.branch}`
+  branchBtn.title = repo.upstream ? `Branch ${repo.branch} -> ${repo.upstream}` : `Branch ${repo.branch}`
   branchBtn.innerHTML = createSvgIcon('branch')
   branchBtn.appendChild(makeEl('span', '', repo.branch))
   branchBtn.addEventListener('click', (e) => {
@@ -1024,45 +1024,45 @@ function renderRepoCard(repo) {
 
   const actions = makeEl('div', 'repo-actions')
   actions.appendChild(
-    makeIconBtn('refresh', 'Làm mới kho này', () =>
+    makeIconBtn('refresh', 'Refresh this repository', () =>
       runRepoAction(
         repo,
-        async () => ({ ok: true, message: 'Đã làm mới.', repo: await orca.plugin.request('scm.refreshRepo', { repoPath: repo.path }) }),
+        async () => ({ ok: true, message: 'Refreshed.', repo: await orca.plugin.request('scm.refreshRepo', { repoPath: repo.path }) }),
         { silent: true, reloadTab: activeTab !== 'changes' }
       )
     )
   )
   actions.appendChild(
-    makeIconBtn('fetch', 'Fetch tất cả remote', () =>
+    makeIconBtn('fetch', 'Fetch all remotes', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.fetch', { repoPath: repo.path }))
     )
   )
   actions.appendChild(
-    makeIconBtn('pull', 'Pull từ remote', () =>
+    makeIconBtn('pull', 'Pull from remote', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.pull', { repoPath: repo.path }))
     )
   )
   actions.appendChild(
-    makeIconBtn('push', repo.upstream ? 'Push lên remote' : 'Push và thiết lập upstream', () =>
+    makeIconBtn('push', repo.upstream ? 'Push to remote' : 'Push and set upstream', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.push', { repoPath: repo.path, setUpstream: !repo.upstream }))
     )
   )
   actions.appendChild(
-    makeIconBtn('sync', 'Đồng bộ (Pull rồi Push)', () =>
+    makeIconBtn('sync', 'Sync (Pull then Push)', () =>
       runRepoAction(repo, () => orca.plugin.request('scm.sync', { repoPath: repo.path }))
     )
   )
   if (repo.webUrl) {
     actions.appendChild(
-      makeIconBtn('external', `Mở kho trên ${providerLabel(repo.primaryProvider)}`, () => openExternalUrl(repo.webUrl))
+      makeIconBtn('external', `Open repository on ${providerLabel(repo.primaryProvider)}`, () => openExternalUrl(repo.webUrl))
     )
   }
   if (repo.pinned) {
     actions.appendChild(
-      makeIconBtn('close', 'Bỏ ghim kho này', async () => {
+      makeIconBtn('close', 'Unpin this repository', async () => {
         const ws = await orca.plugin.request('scm.unpinRepo', { repoPath: repo.path })
         state.workspaceState = ws
-        showToast(`Đã bỏ ghim kho ${repo.name}.`, 'info')
+        showToast(`Unpinned repository ${repo.name}.`, 'info')
         render()
       })
     )
@@ -1079,10 +1079,10 @@ function renderRepoCard(repo) {
     const body = makeEl('div', 'repo-body')
     const tabs = makeEl('div', 'repo-tabs')
     const tabDefs = [
-      { id: 'changes', label: `Thay đổi (${repo.totalChanges})` },
-      { id: 'branches', label: 'Nhánh' },
+      { id: 'changes', label: `Changes (${repo.totalChanges})` },
+      { id: 'branches', label: 'Branches' },
       { id: 'stashes', label: 'Stash' },
-      { id: 'commits', label: 'Lịch sử' }
+      { id: 'commits', label: 'History' }
     ]
     for (const td of tabDefs) {
       const tBtn = makeEl('button', `repo-tab ${activeTab === td.id ? 'active' : ''}`.trim(), td.label)
@@ -1122,7 +1122,7 @@ function render() {
 
   if (state.loading && !state.workspaceState) {
     const empty = makeEl('div', 'empty-state')
-    empty.append(makeEl('h3', '', 'Đang quét kho Git...'), makeEl('p', '', 'Vui lòng chờ trong giây lát.'))
+    empty.append(makeEl('h3', '', 'Scanning Git repositories...'), makeEl('p', '', 'Please wait a moment.'))
     el.repoList.appendChild(empty)
     return
   }
@@ -1131,8 +1131,8 @@ function render() {
   if (!ws || !ws.workspace.isLocal) {
     const empty = makeEl('div', 'empty-state')
     empty.append(
-      makeEl('h3', '', 'Workspace từ xa chưa được hỗ trợ quét trực tiếp'),
-      makeEl('p', '', 'Multi SCM hiện hỗ trợ quét kho Git trên máy cục bộ hoặc các kho được ghim thủ công.')
+      makeEl('h3', '', 'Remote workspace scanning is not supported yet'),
+      makeEl('p', '', 'Multi SCM scans Git repositories in local workspaces or manually pinned local paths.')
     )
     el.repoList.appendChild(empty)
     return
@@ -1149,16 +1149,16 @@ function render() {
     const empty = makeEl('div', 'empty-state')
     const hasAny = ws.repos.length > 0
     empty.append(
-      makeEl('h3', '', hasAny ? 'Không có kho Git khớp bộ lọc' : 'Chưa tìm thấy kho Git nào'),
+      makeEl('h3', '', hasAny ? 'No matching Git repositories' : 'No Git repositories found'),
       makeEl(
         'p',
         '',
         hasAny
-          ? 'Thử xóa từ khóa tìm kiếm hoặc tắt bộ lọc "Chỉ kho có thay đổi".'
-          : 'Tăng "Độ sâu quét thư mục con" trong Cài đặt plugin hoặc ghim thêm kho Git thủ công.'
+          ? 'Clear the search query or turn off the changed-only filter.'
+          : 'Increase Repository Scan Depth in plugin settings or pin a local Git repository manually.'
       )
     )
-    const addBtn = makeEl('button', 'btn btn-primary btn-sm', 'Ghim thêm kho Git')
+    const addBtn = makeEl('button', 'btn btn-primary btn-sm', 'Pin Git Repository')
     addBtn.type = 'button'
     addBtn.addEventListener('click', openPinModal)
     empty.appendChild(addBtn)
@@ -1186,7 +1186,7 @@ function closePinModal() {
 async function submitPinRepo() {
   const repoPath = el.pinPathInput.value.trim()
   if (!repoPath) {
-    el.pinError.textContent = 'Vui lòng nhập đường dẫn thư mục kho Git.'
+    el.pinError.textContent = 'Please enter a local Git repository folder path.'
     el.pinError.classList.remove('hidden')
     return
   }
@@ -1196,7 +1196,7 @@ async function submitPinRepo() {
     const ws = await orca.plugin.request('scm.pinRepo', { repoPath })
     state.workspaceState = ws
     closePinModal()
-    showToast('Đã ghim kho Git vào workspace hiện tại.', 'success')
+    showToast('Pinned Git repository to the current workspace.', 'success')
     render()
   } catch (err) {
     el.pinError.textContent = err?.message || String(err)
@@ -1211,7 +1211,7 @@ function getActiveAiSummary() {
   const wsSettings = state.workspaceState?.settings
   const agent = cfg?.agent || wsSettings?.commitAgent || 'auto'
   const model = cfg?.model ?? wsSettings?.commitModel ?? ''
-  return model ? `${agent} / ${model}` : `${agent} / mặc định`
+  return model ? `${agent} / ${model}` : `${agent} / default`
 }
 
 async function loadAiInfo(refreshModels = false) {
@@ -1226,7 +1226,7 @@ function populateAiModelPresets(agentId, currentModel) {
   el.aiModelPreset.innerHTML = ''
   const defaultOpt = document.createElement('option')
   defaultOpt.value = ''
-  defaultOpt.textContent = 'Mặc định của agent'
+  defaultOpt.textContent = 'Agent default'
   el.aiModelPreset.appendChild(defaultOpt)
 
   const agents = state.aiInfo?.agents || []
@@ -1247,7 +1247,7 @@ function populateAiModelPresets(agentId, currentModel) {
 
   const customOpt = document.createElement('option')
   customOpt.value = '__custom__'
-  customOpt.textContent = 'Tự nhập tên model bên dưới...'
+  customOpt.textContent = 'Custom model name below...'
   el.aiModelPreset.appendChild(customOpt)
 
   el.aiModelPreset.value = matched ? currentModel : '__custom__'
@@ -1258,7 +1258,7 @@ function populateAiModalFields() {
   const cfg = info?.config || {
     agent: state.workspaceState?.settings?.commitAgent || 'auto',
     model: state.workspaceState?.settings?.commitModel || '',
-    language: state.workspaceState?.settings?.commitLanguage || 'vi',
+    language: state.workspaceState?.settings?.commitLanguage || 'en',
     style: state.workspaceState?.settings?.commitStyle || 'conventional',
     extraPrompt: state.workspaceState?.settings?.commitExtraPrompt || ''
   }
@@ -1266,20 +1266,20 @@ function populateAiModalFields() {
   el.aiAgentSelect.innerHTML = ''
   const autoOpt = document.createElement('option')
   autoOpt.value = 'auto'
-  autoOpt.textContent = 'Tự động chọn agent sẵn có trên máy'
+  autoOpt.textContent = 'Auto-detect available agent in PATH'
   el.aiAgentSelect.appendChild(autoOpt)
 
   for (const a of info?.agents || []) {
     const opt = document.createElement('option')
     opt.value = a.id
-    opt.textContent = `${a.label} - ${a.available ? 'Sẵn sàng' : 'Chưa cài'}`
+    opt.textContent = `${a.label} - ${a.available ? 'Ready' : 'Not installed'}`
     el.aiAgentSelect.appendChild(opt)
   }
 
   el.aiAgentSelect.value = cfg.agent
   el.aiModelInput.value = cfg.model || ''
   populateAiModelPresets(cfg.agent, cfg.model || '')
-  el.aiLangSelect.value = cfg.language || 'vi'
+  el.aiLangSelect.value = cfg.language || 'en'
   el.aiStyleSelect.value = cfg.style || 'conventional'
   el.aiExtraInput.value = cfg.extraPrompt || ''
 }
@@ -1316,7 +1316,7 @@ async function saveAiConfig() {
       state.workspaceState.settings.commitExtraPrompt = state.aiInfo.config.extraPrompt
     }
     closeAiModal()
-    showToast(`Đã lưu cấu hình AI: ${getActiveAiSummary()}`, 'success')
+    showToast(`Saved AI settings: ${getActiveAiSummary()}`, 'success')
     render()
   } catch (err) {
     el.aiError.textContent = err?.message || String(err)
@@ -1330,7 +1330,7 @@ async function suggestCommitForRepo(repo) {
   if (state.suggestingRepos.has(repo.id)) return
   state.suggestingRepos.add(repo.id)
   render()
-  showToast(`${repo.name}: Đang tạo gợi ý commit bằng ${getActiveAiSummary()}...`, 'info', 0)
+  showToast(`${repo.name}: Generating commit message with ${getActiveAiSummary()}...`, 'info', 0)
   try {
     const res = await orca.plugin.request(
       'scm.ai.suggestCommit',
@@ -1339,9 +1339,9 @@ async function suggestCommitForRepo(repo) {
     )
     state.uiState.drafts[repo.id] = res.message
     scheduleSaveUiState()
-    const scopeText = res.scope === 'staged' ? 'tệp đã stage' : 'tệp thay đổi'
+    const scopeText = res.scope === 'staged' ? 'staged file(s)' : 'changed file(s)'
     showToast(
-      `${repo.name}: Đã gợi ý commit bằng ${res.agentUsed} (${res.modelUsed}) từ ${res.fileCount} ${scopeText}.`,
+      `${repo.name}: Generated commit via ${res.agentUsed} (${res.modelUsed}) from ${res.fileCount} ${scopeText}.`,
       'success',
       4500
     )
@@ -1389,18 +1389,18 @@ function initStaticControls() {
 
   el.btnRefresh.addEventListener('click', () => void loadWorkspaceState(true))
   el.btnFetchAll.addEventListener('click', async () => {
-    showToast('Đang fetch tất cả kho Git...', 'info', 0)
+    showToast('Fetching all Git repositories...', 'info', 0)
     try {
       const res = await orca.plugin.request('scm.fetchAll', undefined, { timeoutMs: 120000 })
       state.workspaceState = res.state
       if (res.failed.length > 0) {
-        showToast(`Fetch xong ${res.fetched} kho, lỗi ${res.failed.length} kho: ${res.failed[0]}`, 'error', 6500)
+        showToast(`Fetched ${res.fetched} repo(s), failed ${res.failed.length}: ${res.failed[0]}`, 'error', 6500)
       } else {
-        showToast(`Đã fetch thành công ${res.fetched} kho Git.`, 'success')
+        showToast(`Fetched ${res.fetched} Git repositories successfully.`, 'success')
       }
       render()
     } catch (err) {
-      showToast(`Lỗi fetch tất cả: ${err?.message || err}`, 'error', 6000)
+      showToast(`Fetch all failed: ${err?.message || err}`, 'error', 6000)
     }
   })
 
