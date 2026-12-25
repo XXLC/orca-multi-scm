@@ -1,0 +1,275 @@
+{
+  "manifestVersion": 2,
+  "id": "multi-scm",
+  "name": "Multi SCM",
+  "version": "1.5.0",
+  "description": "VS Code-style multi-repository Git Source Control panel for Orca (GitLab, GitHub, Bitbucket, Azure DevOps, Git) with AI commit suggestions and Merge/Pull Request create & review workflows.",
+  "license": "MIT",
+  "author": {
+    "name": "XXLC",
+    "url": "https://github.com/XXLC"
+  },
+  "repository": "https://github.com/XXLC/orca-multi-scm",
+  "homepage": "https://github.com/XXLC/orca-multi-scm",
+  "icon": "assets/icon.png",
+  "engines": {
+    "orca": ">=1.4.291"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [
+      {
+        "id": "multi-scm",
+        "title": "Multi SCM",
+        "icon": "branch",
+        "entry": "src/panel/index.html",
+        "ui": "html",
+        "whenHidden": "keep"
+      }
+    ],
+    "commands": [
+      {
+        "id": "multi-scm.refresh",
+        "title": "Multi SCM: Refresh All Git Repositories",
+        "when": "workspace"
+      },
+      {
+        "id": "multi-scm.fetchAll",
+        "title": "Multi SCM: Fetch All Git Repositories",
+        "when": "workspace"
+      }
+    ],
+    "events": [
+      {
+        "on": "workspace.changed"
+      },
+      {
+        "on": "workspace.created"
+      },
+      {
+        "on": "workspace.removed"
+      }
+    ],
+    "statusBarItems": [
+      {
+        "id": "multi-scm-status",
+        "text": "SCM",
+        "icon": "branch",
+        "tone": "neutral",
+        "tooltip": "Multi SCM: click to refresh Git repository status",
+        "command": "multi-scm.refresh"
+      }
+    ],
+    "settings": [
+      {
+        "key": "scanDepth",
+        "title": "Repository Scan Depth",
+        "description": "Maximum subdirectory depth scanned when discovering Git repositories in the active workspace.",
+        "type": "integer",
+        "default": 3,
+        "minimum": 0,
+        "maximum": 6
+      },
+      {
+        "key": "ignoredDirs",
+        "title": "Ignored Directories",
+        "description": "Comma-separated directory names skipped during repository discovery.",
+        "type": "string",
+        "default": "node_modules,.git,.venv,venv,dist,build,out,target,vendor,__pycache__,.next,.nuxt,.orca,backup"
+      },
+      {
+        "key": "autoRefreshSeconds",
+        "title": "Auto-Refresh Interval (seconds)",
+        "description": "Periodic background refresh interval in seconds (set 0 to disable).",
+        "type": "integer",
+        "default": 0,
+        "minimum": 0,
+        "maximum": 300
+      },
+      {
+        "key": "showCleanRepos",
+        "title": "Show Clean Repositories",
+        "description": "Display Git repositories with no uncommitted changes in the Multi SCM list.",
+        "type": "boolean",
+        "default": true
+      },
+      {
+        "key": "defaultViewMode",
+        "title": "Default File View Mode",
+        "description": "Display changed files as a flat list or compact folder tree by default.",
+        "type": "string",
+        "default": "list",
+        "enum": [
+          "list",
+          "tree"
+        ],
+        "enumLabels": [
+          "Flat List",
+          "Folder Tree"
+        ]
+      },
+      {
+        "key": "uiLanguage",
+        "title": "Panel Display Language",
+        "description": "Display language for the Multi SCM panel (follows Orca's active UI language by default, or choose a specific language).",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh",
+          "zh-Hant",
+          "ko",
+          "ja",
+          "es",
+          "fr",
+          "pt",
+          "ru",
+          "tr",
+          "de",
+          "vi"
+        ],
+        "enumLabels": [
+          "Follow Orca UI language (auto)",
+          "English",
+          "Chinese Simplified (中文（简体）)",
+          "Chinese Traditional (繁體中文（台灣）)",
+          "Korean (한국어)",
+          "Japanese (日本語)",
+          "Spanish (Español)",
+          "French (Français)",
+          "Portuguese (Português (Brasil))",
+          "Russian (Русский)",
+          "Turkish (Türkçe)",
+          "German (Deutsch)",
+          "Vietnamese (Tiếng Việt)"
+        ]
+      },
+      {
+        "key": "commitAgent",
+        "title": "AI Commit Agent",
+        "description": "CLI agent invoked to generate commit message suggestions from current changes.",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "claude",
+          "codex",
+          "agy",
+          "codewhale",
+          "gemini",
+          "opencode"
+        ],
+        "enumLabels": [
+          "Auto-detect available agent",
+          "Claude Code (claude)",
+          "Codex (codex)",
+          "Antigravity (agy)",
+          "CodeWhale / DeepSeek (codewhale)",
+          "Gemini CLI (gemini)",
+          "OpenCode (opencode)"
+        ]
+      },
+      {
+        "key": "commitModel",
+        "title": "AI Commit Model",
+        "description": "Model name passed to the selected agent (leave empty to use the agent default).",
+        "type": "string",
+        "default": "",
+        "placeholder": "e.g., sonnet, gpt-5.4-mini, deepseek-flash, gemini-4-neon-low"
+      },
+      {
+        "key": "commitEffort",
+        "title": "AI Reasoning Effort",
+        "description": "Reasoning effort level for the selected model (dynamically discovered from Orca and installed providers; leave empty for default).",
+        "type": "string",
+        "default": "",
+        "maxLength": 32,
+        "placeholder": "e.g., low, medium, high, xhigh, max, ultra"
+      },
+      {
+        "key": "commitLanguage",
+        "title": "Commit Message Language",
+        "description": "Language used for AI-generated commit messages (follows Orca's UI language by default, or choose a specific language).",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh",
+          "zh-Hant",
+          "ko",
+          "ja",
+          "es",
+          "fr",
+          "pt",
+          "ru",
+          "tr",
+          "de",
+          "vi"
+        ],
+        "enumLabels": [
+          "Follow Orca UI language (auto)",
+          "English",
+          "Chinese Simplified (中文（简体）)",
+          "Chinese Traditional (繁體中文（台灣）)",
+          "Korean (한국어)",
+          "Japanese (日本語)",
+          "Spanish (Español)",
+          "French (Français)",
+          "Portuguese (Português (Brasil))",
+          "Russian (Русский)",
+          "Turkish (Türkçe)",
+          "German (Deutsch)",
+          "Vietnamese (Tiếng Việt)"
+        ]
+      },
+      {
+        "key": "commitStyle",
+        "title": "Commit Message Style",
+        "description": "Format of AI-generated commit messages.",
+        "type": "string",
+        "default": "conventional",
+        "enum": [
+          "conventional",
+          "concise",
+          "detailed"
+        ],
+        "enumLabels": [
+          "Conventional Commits (feat/fix/refactor...)",
+          "Concise single line",
+          "Detailed (summary and bullet points)"
+        ]
+      },
+      {
+        "key": "commitExtraPrompt",
+        "title": "Extra AI Commit Instructions",
+        "description": "Optional team conventions or extra guidelines appended to the AI commit prompt.",
+        "type": "string",
+        "default": "",
+        "multiline": true,
+        "maxLength": 1000,
+        "placeholder": "e.g., Keep the subject line under 72 characters."
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "workspace:write"
+    },
+    {
+      "kind": "storage:own"
+    },
+    {
+      "kind": "settings:own"
+    },
+    {
+      "kind": "secrets:own"
+    }
+  ]
+}
