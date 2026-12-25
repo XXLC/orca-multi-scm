@@ -2,20 +2,22 @@ import { resolveUiLanguage, t } from './i18n.js'
 import { createMrController, getHostingRemotes } from './mr-ui.js'
 import {
   buildFileTree,
-  createSvgIcon,
+  createSvgIconNode,
   filterBranches,
   filterRepos,
   pluginRequest,
   providerLabel,
+  setIconContent,
   splitFilePath
 } from './tree.js'
 
 const state = {
   workspaceState: null,
+  lastWorkspaceScannedAt: 0,
   uiState: {
     collapsedRepos: {},
     drafts: {},
-    viewMode: 'list',
+    viewMode: null,
     onlyChanged: false,
     providerFilter: 'all'
   },
@@ -24,10 +26,14 @@ const state = {
   busyRepos: new Set(),
   suggestingRepos: new Set(),
   aiInfo: null,
-  activeTabs: new Map(), // repoId -> 'changes' | 'branches' | 'stashes' | 'commits'
+  activeTabs: new Map(), // repoId -> 'changes' | 'branches' | 'stashes' | 'commits' | 'mrs'
   amendByRepo: new Map(), // repoId -> boolean
   branchSearchByRepo: new Map(), // repoId -> string
+  branchCreateInputByRepo: new Map(), // repoId -> string
+  stashInputByRepo: new Map(), // repoId -> string
   tabData: new Map(), // repoId -> { branches?, stashes?, commits?, loadingTabs?, errorTabs? }
+  tabReqGen: new Map(), // `${repoId}:${tab}` -> number
+  diffReqSeq: 0,
   confirmAction: null,
   toastTimer: null,
   saveUiTimer: null
@@ -211,7 +217,7 @@ function makeIconBtn(iconName, title, onClick, extraClass = '') {
   btn.className = `icon-btn ${extraClass}`.trim()
   btn.title = title
   btn.setAttribute('aria-label', title)
-  btn.innerHTML = createSvgIcon(iconName)
+  setIconContent(btn, iconName)
   btn.addEventListener('click', (e) => {
     e.stopPropagation()
     void onClick(e)
@@ -244,7 +250,9 @@ function hideConfirm() {
 function scheduleSaveUiState() {
   if (state.saveUiTimer) clearTimeout(state.saveUiTimer)
   state.saveUiTimer = setTimeout(() => {
-    void pluginRequest('scm.uiState.save', state.uiState).catch(() => undefined)
+    void pluginRequest('scm.uiState.save', state.uiState).catch((err) => {
+      showToast(`Failed to save panel UI state: ${err?.message || err}`, 'warning', 4500)
+    })
   }, 300)
 }
 
@@ -294,12 +302,28 @@ function reloadActiveRefTabs() {
   }
 }
 
+function applyWorkspaceStateIfNewer(nextState) {
+  if (!nextState) return false
+  const ts = typeof nextState.scannedAt === 'number' ? nextState.scannedAt : 0
+  if (ts > 0 && state.lastWorkspaceScannedAt > 0 && ts < state.lastWorkspaceScannedAt) {
+    return false
+  }
+  if (ts > 0) state.lastWorkspaceScannedAt = ts
+  state.workspaceState = nextState
+  if (!state.uiState.viewMode) {
+    state.uiState.viewMode = nextState.settings?.defaultViewMode || 'list'
+  }
+  return true
+}
+
 async function runRepoAction(repo, fn, options = {}) {
-  if (state.busyRepos.has(repo.id)) return
+  if (state.busyRepos.has(repo.id)) return false
   state.busyRepos.add(repo.id)
   render()
+  let ok = false
   try {
     const res = await fn()
+    ok = true
     if (res && res.repo) {
       updateSingleRepo(res.repo)
     }
@@ -320,6 +344,7 @@ async function runRepoAction(repo, fn, options = {}) {
     state.busyRepos.delete(repo.id)
     render()
   }
+  return ok
 }
 
 async function loadWorkspaceState(forceRescan = false) {
@@ -327,10 +352,7 @@ async function loadWorkspaceState(forceRescan = false) {
   renderTopbar()
   try {
     const ws = await pluginRequest('scm.getWorkspaceState', { forceRescan }, { timeoutMs: 60000 })
-    state.workspaceState = ws
-    if (!state.uiState.viewMode) {
-      state.uiState.viewMode = ws.settings.defaultViewMode || 'list'
-    }
+    applyWorkspaceStateIfNewer(ws)
     applyStaticTranslations()
   } catch (err) {
     showToast(tr('loadWsError', { error: err?.message || err }), 'error', 6000)
@@ -356,6 +378,10 @@ async function loadTabData(repo, tab, force = false) {
     return
   }
 
+  const genKey = `${repo.id}:${tab}`
+  const reqGen = (state.tabReqGen.get(genKey) || 0) + 1
+  state.tabReqGen.set(genKey, reqGen)
+
   loadingTabs[tab] = true
   delete errorTabs[tab]
   state.tabData.set(repo.id, { ...existing, loadingTabs, errorTabs })
@@ -363,7 +389,8 @@ async function loadTabData(repo, tab, force = false) {
 
   try {
     if (tab === 'branches') {
-      const res = await pluginRequest('scm.branches.list', { repoPath: repo.path })
+      const res = await pluginRequest('scm.branches.list', { repoPath: repo.path }, { timeoutMs: 25000 })
+      if (state.tabReqGen.get(genKey) !== reqGen) return
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -371,7 +398,8 @@ async function loadTabData(repo, tab, force = false) {
         loadingTabs: { ...(cur.loadingTabs || {}), branches: false }
       })
     } else if (tab === 'stashes') {
-      const res = await pluginRequest('scm.stashes.list', { repoPath: repo.path })
+      const res = await pluginRequest('scm.stashes.list', { repoPath: repo.path }, { timeoutMs: 25000 })
+      if (state.tabReqGen.get(genKey) !== reqGen) return
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -379,7 +407,12 @@ async function loadTabData(repo, tab, force = false) {
         loadingTabs: { ...(cur.loadingTabs || {}), stashes: false }
       })
     } else if (tab === 'commits') {
-      const res = await pluginRequest('scm.commits.list', { repoPath: repo.path, limit: 30 })
+      const res = await pluginRequest(
+        'scm.commits.list',
+        { repoPath: repo.path, limit: 30 },
+        { timeoutMs: 25000 }
+      )
+      if (state.tabReqGen.get(genKey) !== reqGen) return
       const cur = state.tabData.get(repo.id) || {}
       state.tabData.set(repo.id, {
         ...cur,
@@ -388,6 +421,7 @@ async function loadTabData(repo, tab, force = false) {
       })
     }
   } catch (err) {
+    if (state.tabReqGen.get(genKey) !== reqGen) return
     const msg = err?.message || String(err)
     const cur = state.tabData.get(repo.id) || {}
     state.tabData.set(repo.id, {
@@ -402,8 +436,19 @@ async function loadTabData(repo, tab, force = false) {
 
 async function openExternalUrl(url) {
   if (!url || !orca.shell?.openExternal) return
+  let parsed
   try {
-    const res = await orca.shell.openExternal(url)
+    parsed = new URL(String(url))
+  } catch {
+    showToast(tr('openUrlError', { error: 'Invalid URL' }), 'error')
+    return
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    showToast(tr('openUrlError', { error: `Blocked unsupported URL scheme: ${parsed.protocol}` }), 'error')
+    return
+  }
+  try {
+    const res = await orca.shell.openExternal(parsed.toString())
     if (!res.opened && res.reason === 'consent-unavailable') {
       showToast(tr('openUrlHidden'), 'warning')
     }
@@ -455,12 +500,12 @@ function renderDiffTable(lines, truncated, binary) {
 }
 
 async function openFileDiff(repo, file) {
+  const reqSeq = ++state.diffReqSeq
   el.diffOverlay.classList.remove('hidden')
   el.diffTitle.textContent = file.path
   el.diffSubtitle.textContent = `${repo.name} (${file.section === 'staged' ? tr('diffStaged') : tr('diffWorking')})`
-  el.diffActions.innerHTML = ''
-  el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', tr('diffLoading')))
+  el.diffActions.replaceChildren()
+  el.diffContent.replaceChildren(makeEl('div', 'clean-note', tr('diffLoading')))
 
   const staged = file.section === 'staged'
   const untracked = file.section === 'untracked'
@@ -470,12 +515,12 @@ async function openFileDiff(repo, file) {
 
   const stageToggleBtn = makeEl('button', 'btn btn-xs', staged ? tr('unstage') : tr('stage'))
   stageToggleBtn.addEventListener('click', async () => {
-    await runRepoAction(repo, () =>
+    const ok = await runRepoAction(repo, () =>
       staged
         ? pluginRequest('scm.unstage', { repoPath: repo.path, paths: [file.path] })
         : pluginRequest('scm.stage', { repoPath: repo.path, paths: [file.path] })
     )
-    closeDiffOverlay()
+    if (ok) closeDiffOverlay()
   })
 
   const closeBtn = makeIconBtn('close', tr('close'), closeDiffOverlay)
@@ -488,22 +533,24 @@ async function openFileDiff(repo, file) {
       staged,
       untracked
     })
+    if (state.diffReqSeq !== reqSeq || el.diffOverlay.classList.contains('hidden')) return
     el.diffSubtitle.textContent = `${repo.name} | ${staged ? tr('diffStaged') : tr('diffUnstaged')} | +${diff.additions} -${diff.deletions}`
-    el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(renderDiffTable(diff.lines, diff.truncated, diff.binary))
+    el.diffContent.replaceChildren(renderDiffTable(diff.lines, diff.truncated, diff.binary))
   } catch (err) {
-    el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', tr('diffLoadError', { error: err?.message || err })))
+    if (state.diffReqSeq !== reqSeq || el.diffOverlay.classList.contains('hidden')) return
+    el.diffContent.replaceChildren(
+      makeEl('div', 'error-note', tr('diffLoadError', { error: err?.message || err }))
+    )
   }
 }
 
 async function openCommitDetail(repo, commit) {
+  const reqSeq = ++state.diffReqSeq
   el.diffOverlay.classList.remove('hidden')
   el.diffTitle.textContent = `${commit.shortHash} - ${commit.subject}`
   el.diffSubtitle.textContent = `${repo.name} | ${commit.author} | ${commit.relativeDate}`
-  el.diffActions.innerHTML = ''
-  el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', tr('commitLoading')))
+  el.diffActions.replaceChildren()
+  el.diffContent.replaceChildren(makeEl('div', 'clean-note', tr('commitLoading')))
 
   if (commit.webUrl) {
     const webBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('openOnWeb'))
@@ -517,7 +564,7 @@ async function openCommitDetail(repo, commit) {
       repoPath: repo.path,
       hash: commit.hash
     })
-    el.diffContent.innerHTML = ''
+    if (state.diffReqSeq !== reqSeq || el.diffOverlay.classList.contains('hidden')) return
     const meta = makeEl('div', 'commit-detail-meta')
     meta.appendChild(makeEl('div', '', `${detail.author} <${detail.authorEmail}> | ${detail.date}`))
     if (detail.body) {
@@ -528,15 +575,17 @@ async function openCommitDetail(repo, commit) {
       filesWrap.appendChild(makeEl('span', 'pill pill-muted mono', `${f.path} (+${f.additions}/-${f.deletions})`))
     }
     meta.appendChild(filesWrap)
-    el.diffContent.appendChild(meta)
-    el.diffContent.appendChild(renderDiffTable(detail.diffLines, detail.truncated, false))
+    el.diffContent.replaceChildren(meta, renderDiffTable(detail.diffLines, detail.truncated, false))
   } catch (err) {
-    el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', tr('commitLoadError', { error: err?.message || err })))
+    if (state.diffReqSeq !== reqSeq || el.diffOverlay.classList.contains('hidden')) return
+    el.diffContent.replaceChildren(
+      makeEl('div', 'error-note', tr('commitLoadError', { error: err?.message || err }))
+    )
   }
 }
 
 function closeDiffOverlay() {
+  state.diffReqSeq += 1
   el.diffOverlay.classList.add('hidden')
 }
 
@@ -558,7 +607,7 @@ function renderTopbar() {
       ? tr('summaryChanges', { repos: repoCount, repoWord, changes: changeCount })
       : tr('summaryClean', { repos: repoCount, repoWord })
 
-  el.btnViewMode.innerHTML = createSvgIcon(state.uiState.viewMode === 'tree' ? 'tree' : 'list')
+  setIconContent(el.btnViewMode, state.uiState.viewMode === 'tree' ? 'tree' : 'list')
   el.btnViewMode.classList.toggle('active', state.uiState.viewMode === 'tree')
   el.btnViewMode.title = state.uiState.viewMode === 'tree' ? tr('tipViewTree') : tr('tipViewList')
 
@@ -639,7 +688,7 @@ function renderTreeNodes(container, repo, node, depth = 0) {
     const fRow = makeEl('div', 'tree-folder-row')
     fRow.style.paddingLeft = `${6 + depth * 14}px`
     const iconSpan = makeEl('span')
-    iconSpan.innerHTML = createSvgIcon('folder')
+    setIconContent(iconSpan, 'folder')
     iconSpan.style.width = '13px'
     iconSpan.style.height = '13px'
     iconSpan.style.display = 'inline-flex'
@@ -702,7 +751,10 @@ function renderChangesTab(repo) {
   suggestBtn.type = 'button'
   suggestBtn.disabled = isBusy || isSuggesting || repo.totalChanges === 0
   suggestBtn.title = tr('aiSuggestTip', { summary: aiSummary })
-  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? tr('aiGenerating') : tr('aiSuggest')}</span>`
+  suggestBtn.replaceChildren(
+    createSvgIconNode('sparkle'),
+    makeEl('span', '', isSuggesting ? tr('aiGenerating') : tr('aiSuggest'))
+  )
   suggestBtn.addEventListener('click', () => void suggestCommitForRepo(repo))
 
   const aiSettingsBtn = makeIconBtn('settings', tr('aiConfigTip', { summary: aiSummary }), () => openAiModal())
@@ -719,15 +771,15 @@ function renderChangesTab(repo) {
     scheduleSaveUiState()
   })
 
-  const amendChecked = Boolean(state.amendByRepo.get(repo.id))
   const doCommit = async (pushAfter) => {
+    const isAmend = Boolean(state.amendByRepo.get(repo.id))
     const msg = (state.uiState.drafts[repo.id] || '').trim()
     if (!msg) {
       showToast(tr('commitEmptyWarn', { repo: repo.name }), 'warning')
       textarea.focus()
       return
     }
-    const needAutoStage = repo.staged.length === 0 && repo.unstaged.length + repo.untracked.length > 0 && !amendChecked
+    const needAutoStage = repo.staged.length === 0 && repo.unstaged.length + repo.untracked.length > 0 && !isAmend
     await runRepoAction(repo, async () => {
       if (needAutoStage) {
         await pluginRequest('scm.stageAll', { repoPath: repo.path })
@@ -735,7 +787,7 @@ function renderChangesTab(repo) {
       const res = await pluginRequest('scm.commit', {
         repoPath: repo.path,
         message: msg,
-        amend: amendChecked,
+        amend: isAmend,
         pushAfter
       })
       state.uiState.drafts[repo.id] = ''
@@ -759,22 +811,29 @@ function renderChangesTab(repo) {
   const amendLabel = makeEl('label', 'checkbox-label')
   const amendInput = document.createElement('input')
   amendInput.type = 'checkbox'
-  amendInput.checked = amendChecked
+  amendInput.checked = Boolean(state.amendByRepo.get(repo.id))
   amendInput.disabled = isBusy
-  amendInput.addEventListener('change', () => {
-    state.amendByRepo.set(repo.id, amendInput.checked)
-  })
-  amendLabel.append(amendInput, document.createTextNode(tr('amend')))
 
   const btnGroup = makeEl('div', 'commit-buttons')
   const commitBtn = makeEl('button', 'btn btn-primary btn-xs', tr('commit'))
   commitBtn.type = 'button'
-  commitBtn.disabled = isBusy || (repo.totalChanges === 0 && !amendChecked)
-  commitBtn.addEventListener('click', () => void doCommit(false))
-
   const commitPushBtn = makeEl('button', 'btn btn-xs', tr('commitPush'))
   commitPushBtn.type = 'button'
-  commitPushBtn.disabled = isBusy || (repo.totalChanges === 0 && !amendChecked)
+
+  const syncCommitButtonState = () => {
+    const disabled = isBusy || (repo.totalChanges === 0 && !Boolean(state.amendByRepo.get(repo.id)))
+    commitBtn.disabled = disabled
+    commitPushBtn.disabled = disabled
+  }
+  syncCommitButtonState()
+
+  amendInput.addEventListener('change', () => {
+    state.amendByRepo.set(repo.id, amendInput.checked)
+    syncCommitButtonState()
+  })
+  amendLabel.append(amendInput, document.createTextNode(tr('amend')))
+
+  commitBtn.addEventListener('click', () => void doCommit(false))
   commitPushBtn.addEventListener('click', () => void doCommit(true))
 
   btnGroup.append(commitBtn, commitPushBtn)
@@ -827,21 +886,28 @@ function renderBranchesTab(repo) {
   input.type = 'text'
   input.className = 'text-input'
   input.placeholder = tr('branchNewPlaceholder')
+  input.value = state.branchCreateInputByRepo.get(repo.id) || ''
+  input.addEventListener('input', () => {
+    state.branchCreateInputByRepo.set(repo.id, input.value)
+  })
   const createBtn = makeEl('button', 'btn btn-primary btn-xs', tr('branchCreate'))
   createBtn.type = 'button'
-  const submitCreate = () => {
+  const submitCreate = async () => {
     const name = input.value.trim()
     if (!name) return
-    void runRepoAction(
+    const ok = await runRepoAction(
       repo,
       () => pluginRequest('scm.branches.create', { repoPath: repo.path, name }),
       { reloadTab: true }
     )
-    input.value = ''
+    if (ok) {
+      state.branchCreateInputByRepo.set(repo.id, '')
+      input.value = ''
+    }
   }
-  createBtn.addEventListener('click', submitCreate)
+  createBtn.addEventListener('click', () => void submitCreate())
   input.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') submitCreate()
+    if (e.key === 'Enter') void submitCreate()
   })
   form.append(input, createBtn)
   panel.appendChild(form)
@@ -896,7 +962,7 @@ function renderBranchesTab(repo) {
 
   const list = makeEl('div', 'sub-list')
   const renderBranchRows = (queryText) => {
-    list.innerHTML = ''
+    list.replaceChildren()
     const filtered = filterBranches(branches, queryText)
     countPill.textContent = queryText.trim()
       ? `${filtered.length}/${branches.length}`
@@ -977,10 +1043,14 @@ function renderStashesTab(repo) {
   input.type = 'text'
   input.className = 'text-input'
   input.placeholder = tr('stashPlaceholder')
+  input.value = state.stashInputByRepo.get(repo.id) || ''
+  input.addEventListener('input', () => {
+    state.stashInputByRepo.set(repo.id, input.value)
+  })
   const saveBtn = makeEl('button', 'btn btn-primary btn-xs', tr('stashSave'))
   saveBtn.type = 'button'
-  saveBtn.addEventListener('click', () => {
-    void runRepoAction(
+  saveBtn.addEventListener('click', async () => {
+    const ok = await runRepoAction(
       repo,
       () =>
         pluginRequest('scm.stashes.create', {
@@ -990,7 +1060,10 @@ function renderStashesTab(repo) {
         }),
       { reloadTab: true }
     )
-    input.value = ''
+    if (ok) {
+      state.stashInputByRepo.set(repo.id, '')
+      input.value = ''
+    }
   })
   form.append(input, saveBtn)
   panel.appendChild(form)
@@ -1122,7 +1195,7 @@ function renderRepoCard(repo) {
   chevron.style.width = '14px'
   chevron.style.height = '14px'
   chevron.style.display = 'inline-flex'
-  chevron.innerHTML = createSvgIcon(expanded ? 'chevronDown' : 'chevronRight')
+  setIconContent(chevron, expanded ? 'chevronDown' : 'chevronRight')
 
   const nameSpan = makeEl('span', 'repo-name', repo.name)
   toggleBtn.append(chevron, nameSpan)
@@ -1162,8 +1235,7 @@ function renderRepoCard(repo) {
   branchBtn.type = 'button'
   branchBtn.className = 'branch-pill'
   branchBtn.title = repo.upstream ? `${repo.branch} -> ${repo.upstream}` : repo.branch
-  branchBtn.innerHTML = createSvgIcon('branch')
-  branchBtn.appendChild(makeEl('span', '', repo.branch))
+  branchBtn.replaceChildren(createSvgIconNode('branch'), makeEl('span', '', repo.branch))
   branchBtn.addEventListener('click', (e) => {
     e.stopPropagation()
     setRepoExpanded(repo.id, true)
@@ -1230,12 +1302,12 @@ function renderRepoCard(repo) {
   )
   actions.appendChild(
     makeIconBtn('push', repo.upstream ? tr('tipPushRepo') : tr('tipPushUpstream'), async () => {
-      await runRepoAction(
+      const ok = await runRepoAction(
         repo,
         () => pluginRequest('scm.push', { repoPath: repo.path, setUpstream: !repo.upstream }),
         { invalidateRefs: true }
       )
-      if (getHostingRemotes(repo).length > 0 && !mrUi.getCurrentBranchMrBadge(repo)) {
+      if (ok && getHostingRemotes(repo).length > 0 && !mrUi.getCurrentBranchMrBadge(repo)) {
         showToast(tr('mrPushSuggestToast', { repo: repo.name, branch: repo.branch }), 'success', 5500)
       }
     })
@@ -1266,10 +1338,14 @@ function renderRepoCard(repo) {
   if (repo.pinned) {
     actions.appendChild(
       makeIconBtn('close', tr('tipUnpinRepo'), async () => {
-        const ws = await pluginRequest('scm.unpinRepo', { repoPath: repo.path })
-        state.workspaceState = ws
-        showToast(tr('unpinSuccess', { name: repo.name }), 'info')
-        render()
+        try {
+          const ws = await pluginRequest('scm.unpinRepo', { repoPath: repo.path })
+          applyWorkspaceStateIfNewer(ws)
+          showToast(tr('unpinSuccess', { name: repo.name }), 'info')
+          render()
+        } catch (err) {
+          showToast(`${repo.name}: ${err?.message || err}`, 'error', 6000)
+        }
       })
     )
   }
@@ -1331,7 +1407,7 @@ function renderRepoCard(repo) {
 function render() {
   renderTopbar()
   const prevScrollTop = el.repoList.scrollTop
-  el.repoList.innerHTML = ''
+  el.repoList.replaceChildren()
 
   if (state.loading && !state.workspaceState) {
     const empty = makeEl('div', 'empty-state')
@@ -1446,7 +1522,7 @@ function effortLabel(option) {
 }
 
 function populateAiEffortOptions(agentId, modelId, currentEffort) {
-  el.aiEffortSelect.innerHTML = ''
+  el.aiEffortSelect.replaceChildren()
   const agents = state.aiInfo?.agents || []
   const targetAgent =
     agentId === 'auto'
@@ -1507,7 +1583,7 @@ async function loadAiInfo(refreshModels = false) {
 }
 
 function populateAiModelPresets(agentId, currentModel) {
-  el.aiModelPreset.innerHTML = ''
+  el.aiModelPreset.replaceChildren()
   const defaultOpt = document.createElement('option')
   defaultOpt.value = ''
   defaultOpt.textContent = tr('aiModelDefault')
@@ -1551,7 +1627,7 @@ function populateAiModalFields() {
 
   el.aiUiLangSelect.value = cfg.uiLanguage || 'auto'
 
-  el.aiAgentSelect.innerHTML = ''
+  el.aiAgentSelect.replaceChildren()
   const autoOpt = document.createElement('option')
   autoOpt.value = 'auto'
   autoOpt.textContent = tr('aiAgentAuto')
@@ -1656,16 +1732,16 @@ async function suggestCommitForRepo(repo) {
 }
 
 function initStaticControls() {
-  el.btnRefresh.innerHTML = createSvgIcon('refresh')
-  el.btnFetchAll.innerHTML = createSvgIcon('fetch')
-  el.btnViewMode.innerHTML = createSvgIcon('list')
-  el.btnOnlyChanged.innerHTML = createSvgIcon('filter')
-  el.btnHostAuth.innerHTML = createSvgIcon('lock')
-  el.btnAiConfig.innerHTML = createSvgIcon('sparkle')
-  el.btnPinRepo.innerHTML = createSvgIcon('pin')
-  el.pinModalClose.innerHTML = createSvgIcon('close')
-  el.aiModalClose.innerHTML = createSvgIcon('close')
-  el.hostsModalClose.innerHTML = createSvgIcon('close')
+  setIconContent(el.btnRefresh, 'refresh')
+  setIconContent(el.btnFetchAll, 'fetch')
+  setIconContent(el.btnViewMode, 'list')
+  setIconContent(el.btnOnlyChanged, 'filter')
+  setIconContent(el.btnHostAuth, 'lock')
+  setIconContent(el.btnAiConfig, 'sparkle')
+  setIconContent(el.btnPinRepo, 'pin')
+  setIconContent(el.pinModalClose, 'close')
+  setIconContent(el.aiModalClose, 'close')
+  setIconContent(el.hostsModalClose, 'close')
 
   applyStaticTranslations()
 
@@ -1679,9 +1755,27 @@ function initStaticControls() {
   el.aiCancel.addEventListener('click', closeAiModal)
   el.aiSave.addEventListener('click', () => void saveAiConfig())
   el.aiRefreshModels.addEventListener('click', async () => {
+    const draftValues = {
+      uiLanguage: el.aiUiLangSelect.value,
+      agent: el.aiAgentSelect.value,
+      model: el.aiModelInput.value.trim(),
+      effort: el.aiEffortSelect.value,
+      language: el.aiLangSelect.value,
+      style: el.aiStyleSelect.value,
+      extraPrompt: el.aiExtraInput.value
+    }
     el.aiRefreshModels.disabled = true
     await loadAiInfo(true)
     populateAiModalFields()
+    // Preserve unsaved user edits across model list refresh
+    el.aiUiLangSelect.value = draftValues.uiLanguage
+    el.aiAgentSelect.value = draftValues.agent
+    el.aiModelInput.value = draftValues.model
+    populateAiModelPresets(draftValues.agent, draftValues.model)
+    populateAiEffortOptions(draftValues.agent, draftValues.model, draftValues.effort)
+    el.aiLangSelect.value = draftValues.language
+    el.aiStyleSelect.value = draftValues.style
+    el.aiExtraInput.value = draftValues.extraPrompt
     el.aiRefreshModels.disabled = false
   })
   el.aiAgentSelect.addEventListener('change', () => {
@@ -1709,7 +1803,7 @@ function initStaticControls() {
     showToast(tr('fetchAllStart'), 'info', 0)
     try {
       const res = await pluginRequest('scm.fetchAll', undefined, { timeoutMs: 120000 })
-      state.workspaceState = res.state
+      applyWorkspaceStateIfNewer(res.state)
       if (res.failed.length > 0) {
         showToast(
           tr('fetchAllPartial', { ok: res.fetched, failed: res.failed.length, first: res.failed[0] }),
@@ -1799,17 +1893,6 @@ const mrUi = createMrController({
 async function bootstrap() {
   initStaticControls()
 
-  try {
-    const savedUi = await pluginRequest('scm.uiState.get')
-    if (savedUi && typeof savedUi === 'object') {
-      state.uiState = { ...state.uiState, ...savedUi }
-    }
-  } catch {
-    // Use default UI state if storage is not ready yet.
-  }
-
-  void loadAiInfo(false).then(() => render())
-
   if (orca.settings?.onDidChange) {
     orca.settings.onDidChange(() => {
       void loadAiInfo(false).then(() => render())
@@ -1817,9 +1900,10 @@ async function bootstrap() {
   }
 
   orca.plugin.on('scm.stateUpdated', (nextState) => {
-    state.workspaceState = nextState
-    applyStaticTranslations()
-    render()
+    if (applyWorkspaceStateIfNewer(nextState)) {
+      applyStaticTranslations()
+      render()
+    }
   })
 
   orca.plugin.on('scm.toast', ({ tone, message }) => {
@@ -1830,6 +1914,16 @@ async function bootstrap() {
     // Orca updates CSS variables and html.light / html.dark automatically.
   })
 
+  try {
+    const savedUi = await pluginRequest('scm.uiState.get', undefined, { timeoutMs: 5000 })
+    if (savedUi && typeof savedUi === 'object') {
+      state.uiState = { ...state.uiState, ...savedUi }
+    }
+  } catch {
+    // Use default UI state if storage is not ready or timed out.
+  }
+
+  void loadAiInfo(false).then(() => render())
   await loadWorkspaceState(true)
 }
 

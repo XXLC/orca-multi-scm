@@ -847,7 +847,7 @@ body {
 .dialog {
   width: 100%;
   max-width: 420px;
-  background: var(--orca-popover, var(--orca-card));
+  background: var(--orca-popover, var(--orca-card, var(--orca-background)));
   color: var(--orca-popover-foreground, var(--orca-foreground));
   border: 1px solid var(--orca-border);
   border-radius: var(--orca-radius, 8px);
