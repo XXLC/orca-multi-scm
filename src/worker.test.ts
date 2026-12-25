@@ -194,6 +194,20 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   const cmdOut = await worker.command('multi-scm.refresh')
   assert.ok(typeof cmdOut === 'string' && cmdOut.includes('2 Git repositories'))
 
+  // Verify statusBar.update was called with accurate repo count
+  const sbCalls = worker.host.callsOf('statusBar.update') as { id?: string; text?: string }[]
+  assert.ok(sbCalls.length >= 1)
+  assert.ok(sbCalls.some((c) => c.id === 'multi-scm-status' && c.text?.includes('2 repos')))
+
+  // Verify out-of-workspace unpinned repository path is rejected by repository scope authorization
+  await assert.rejects(() =>
+    worker.request('scm.diff', {
+      repoPath: externalRepo,
+      filePath: 'README.md',
+      staged: false
+    })
+  )
+
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()
 })
@@ -294,6 +308,28 @@ test('worker stores host PAT in encrypted secrets only, maps custom GitLab domai
   const customAfterDel = afterDel.hosts.find((h) => h.host === 'git.custom.example')
   assert.equal(customAfterDel?.hasToken, false)
   assert.equal(host.data().secrets['hostToken:git.custom.example'], undefined)
+
+  // Reject plaintext http:// API URL when saving a PAT
+  await assert.rejects(() =>
+    worker.request('scm.hosts.save', {
+      host: 'git.custom.example',
+      provider: 'gitlab',
+      authMode: 'pat',
+      apiBaseUrl: 'http://git.custom.example/api/v4',
+      token: 'glpat-shouldBeRejected'
+    })
+  )
+
+  // Reject saving PAT when secrets.protection is unavailable
+  host.respond('secrets.protection', { status: 'unavailable' })
+  await assert.rejects(() =>
+    worker.request('scm.hosts.save', {
+      host: 'git.custom.example',
+      provider: 'gitlab',
+      authMode: 'pat',
+      token: 'glpat-noKeyring'
+    })
+  )
 
   assert.deepEqual(worker.refusals, [])
   await worker.deactivate()

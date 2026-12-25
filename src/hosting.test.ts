@@ -80,6 +80,8 @@ test('hosting: host normalization, token masking, secret redaction, and custom p
   )
   assert.ok(!redacted.includes('glpat-secret1234567890'))
   assert.ok(!redacted.includes('user:pass'))
+  assert.ok(redacted.includes('Error PRIVATE-TOKEN: [REDACTED]'))
+  assert.ok(redacted.includes('git.example.org/a/b'))
 
   assert.equal(detectProvider('git.example.org'), 'git')
   assert.equal(detectProvider('git.example.org', { 'git.example.org': 'gitlab' }), 'gitlab')

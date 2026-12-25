@@ -65,6 +65,7 @@ const needsReviewCache = new Map<
   string,
   { fetchedAt: number; etag: string | null; items: MrSummary[] }
 >()
+const needsReviewGenByKey = new Map<string, number>()
 
 export function normalizeHostKey(host: string): string {
   return host.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
@@ -364,6 +365,13 @@ async function performHttpJsonRequest<T>(
     : `${baseUrl}/${appendQuery(opts.path.replace(/^\/+/, ''), opts.query)}`
 
   const parsed = new URL(targetUrl)
+  const isHttps = parsed.protocol === 'https:'
+  if (ctx.token && !isHttps) {
+    throw new GitCommandError(
+      `Refusing to send Personal Access Token over plaintext HTTP (${parsed.origin}). Configure an HTTPS API URL.`
+    )
+  }
+
   const method = opts.method ?? 'GET'
   const bodyStr = opts.body !== undefined ? JSON.stringify(opts.body) : undefined
 
@@ -385,7 +393,6 @@ async function performHttpJsonRequest<T>(
     headers['Content-Length'] = String(Buffer.byteLength(bodyStr, 'utf8'))
   }
 
-  const isHttps = parsed.protocol === 'https:'
   const agent = isHttps
     ? new https.Agent({
         rejectUnauthorized: !ctx.config.insecureTls,
@@ -411,14 +418,26 @@ async function performHttpJsonRequest<T>(
       (res) => {
         const chunks: Buffer[] = []
         let bytes = 0
+        let tooLarge = false
         const maxBytes = 6 * 1024 * 1024
         res.on('data', (chunk: Buffer) => {
-          if (bytes < maxBytes) {
-            chunks.push(chunk)
-            bytes += chunk.length
+          if (tooLarge) return
+          if (bytes + chunk.length > maxBytes) {
+            tooLarge = true
+            req.destroy()
+            cleanup()
+            reject(
+              new GitCommandError(
+                `API response from ${ctx.config.host} exceeded maximum allowed size (${Math.round(maxBytes / (1024 * 1024))} MiB).`
+              )
+            )
+            return
           }
+          chunks.push(chunk)
+          bytes += chunk.length
         })
         res.on('end', () => {
+          if (tooLarge) return
           cleanup()
           const status = res.statusCode ?? 0
           const etagHeader = typeof res.headers.etag === 'string' ? res.headers.etag : null
@@ -569,6 +588,20 @@ async function apiRequest<T>(
   return performHttpJsonRequest<T>(ctx, opts)
 }
 
+export function resolveGitHubGraphqlUrl(ctx: ResolvedHostContext): string {
+  const configured = ctx.config.apiBaseUrl?.trim()
+  if (configured) {
+    const trimmed = configured.replace(/\/+$/, '')
+    if (/\/graphql$/i.test(trimmed)) return trimmed
+    if (/\/api\/v3$/i.test(trimmed)) return `${trimmed.slice(0, -3)}/graphql`
+    return `${trimmed}/graphql`
+  }
+  const cleanHost = normalizeHostKey(ctx.config.host)
+  return cleanHost === 'github.com'
+    ? 'https://api.github.com/graphql'
+    : `https://${cleanHost}/api/graphql`
+}
+
 async function githubGraphql<T>(
   ctx: ResolvedHostContext,
   query: string,
@@ -578,15 +611,11 @@ async function githubGraphql<T>(
   if (ctx.effectiveMode === 'none') {
     throw new GitCommandError(`Authentication is not configured for ${ctx.config.host}.`)
   }
-  let res: ApiResponse<{ data?: T; errors?: { message?: string }[] }>
+  let res: ApiResponse<unknown>
   if (ctx.effectiveMode === 'cli') {
     res = await performCliApiRequest(ctx, { path: 'graphql', graphql: { query, variables }, signal })
   } else {
-    const cleanHost = normalizeHostKey(ctx.config.host)
-    const gqlUrl =
-      cleanHost === 'github.com'
-        ? 'https://api.github.com/graphql'
-        : `https://${cleanHost}/api/graphql`
+    const gqlUrl = resolveGitHubGraphqlUrl(ctx)
     res = await performHttpJsonRequest(ctx, {
       method: 'POST',
       path: 'graphql',
@@ -595,12 +624,16 @@ async function githubGraphql<T>(
       signal
     })
   }
-  if (res.data?.errors && res.data.errors.length > 0) {
+  const payload = res.data as { data?: T; errors?: { message?: string }[] } | null
+  if (payload?.errors && payload.errors.length > 0) {
     throw new GitCommandError(
-      res.data.errors.map((e) => e.message || 'GraphQL error').join('; ')
+      payload.errors.map((e) => e.message || 'GraphQL error').join('; ')
     )
   }
-  return (res.data?.data ?? {}) as T
+  if (payload && typeof payload === 'object' && 'data' in payload && payload.data !== undefined) {
+    return payload.data
+  }
+  return (payload ?? {}) as T
 }
 
 function extractApiErrorMessage(parsed: unknown, rawText: string): string {
@@ -749,15 +782,19 @@ function normalizeGitLabMrSummary(
     approvalsCount: 0,
     approvalsRequired: 0,
     approvedByMe: false,
-    unresolvedCount: Number(raw.user_notes_count ?? 0) > 0 && raw.blocking_discussions_resolved === false ? 1 : 0,
+    unresolvedCount:
+      typeof raw.unresolved_discussions_count === 'number'
+        ? raw.unresolved_discussions_count
+        : Number(raw.user_notes_count ?? 0) > 0 && raw.blocking_discussions_resolved === false
+          ? 1
+          : 0,
     hasConflicts,
     mergeable:
       state === 'open' &&
       !hasConflicts &&
       !Boolean(raw.draft || raw.work_in_progress) &&
-      detailedStatus !== 'not_approved' &&
-      detailedStatus !== 'discussions_not_resolved',
-    mergeStatusText: detailedStatus || (hasConflicts ? 'conflict' : 'mergeable'),
+      (detailedStatus === 'mergeable' || (!detailedStatus && raw.merge_status === 'can_be_merged')),
+    mergeStatusText: detailedStatus || String(raw.merge_status || (hasConflicts ? 'conflict' : 'checking')),
     headSha: String(raw.sha || diffRefs?.head_sha || '')
   }
 }
@@ -772,8 +809,8 @@ function normalizeGitHubPrSummary(
   const stateRaw = String(raw.state || 'open').toLowerCase()
   const state: MrSummary['state'] = merged ? 'merged' : stateRaw === 'closed' ? 'closed' : 'open'
   const userObj = (raw.user ?? {}) as { login?: string }
-  const headObj = (raw.head ?? {}) as { ref?: string; sha?: string; repo?: { full_name?: string } }
-  const baseObj = (raw.base ?? {}) as { ref?: string; repo?: { full_name?: string } }
+  const headObj = (raw.head ?? {}) as { ref?: string; sha?: string; repo?: { full_name?: string } | null }
+  const baseObj = (raw.base ?? {}) as { ref?: string; repo?: { full_name?: string } | null }
   const assigneesArr = Array.isArray(raw.assignees) ? raw.assignees : []
   const reviewersArr = Array.isArray(raw.requested_reviewers) ? raw.requested_reviewers : []
   const milestoneObj = raw.milestone as { title?: string } | null | undefined
@@ -782,9 +819,15 @@ function normalizeGitHubPrSummary(
     : []
   const sourceSlug = headObj.repo?.full_name || null
   const targetSlug = baseObj.repo?.full_name || repoSlug
-  const isCrossFork = Boolean(sourceSlug && targetSlug && sourceSlug.toLowerCase() !== targetSlug.toLowerCase())
-  const mergeableState = String(raw.mergeable_state || '')
+  // If head.repo is missing/deleted, treat as cross-fork so merge never deletes a same-named base branch
+  const isCrossFork = !sourceSlug || sourceSlug.toLowerCase() !== targetSlug.toLowerCase()
+  const mergeableState = String(raw.mergeable_state || '').toLowerCase()
   const hasConflicts = raw.mergeable === false || mergeableState === 'dirty'
+  const confirmedMergeable =
+    state === 'open' &&
+    !Boolean(raw.draft) &&
+    raw.mergeable === true &&
+    (mergeableState === 'clean' || mergeableState === 'has_hooks' || mergeableState === 'unstable' || mergeableState === '')
 
   return {
     id: String(raw.id ?? num),
@@ -818,10 +861,33 @@ function normalizeGitHubPrSummary(
     approvedByMe: false,
     unresolvedCount: 0,
     hasConflicts,
-    mergeable: state === 'open' && !hasConflicts && !Boolean(raw.draft),
-    mergeStatusText: mergeableState || (hasConflicts ? 'dirty' : 'clean'),
+    mergeable: confirmedMergeable,
+    mergeStatusText: mergeableState || (hasConflicts ? 'dirty' : raw.mergeable === true ? 'clean' : 'unknown'),
     headSha: String(headObj.sha || '')
   }
+}
+
+async function fetchPaginatedArray(
+  ctx: ResolvedHostContext,
+  opts: Omit<ApiRequestOptions, 'query'> & {
+    query?: Record<string, string | number | boolean | undefined | null>
+    maxPages?: number
+    perPage?: number
+  }
+): Promise<Record<string, unknown>[]> {
+  const maxPages = opts.maxPages ?? 3
+  const perPage = opts.perPage ?? 50
+  const all: Record<string, unknown>[] = []
+  for (let page = 1; page <= maxPages; page++) {
+    const res = await apiRequest<Record<string, unknown>[]>(ctx, {
+      ...opts,
+      query: { ...(opts.query ?? {}), per_page: perPage, page }
+    })
+    const batch = Array.isArray(res.data) ? res.data : []
+    all.push(...batch)
+    if (batch.length < perPage) break
+  }
+  return all
 }
 
 export async function listMergeRequests(
@@ -841,6 +907,17 @@ export async function listMergeRequests(
   const scopeFilter = params.scope ?? 'all'
   const currentUser = await resolveCurrentUsername(ctx, params.signal)
 
+  if (
+    (scopeFilter === 'review_requested' ||
+      (ctx.config.provider === 'github' &&
+        (scopeFilter === 'assigned_to_me' || scopeFilter === 'created_by_me'))) &&
+    !currentUser
+  ) {
+    throw new GitCommandError(
+      `Could not determine the authenticated username on ${ctx.config.host} to apply the "${scopeFilter}" filter. Check Host Auth settings.`
+    )
+  }
+
   if (ctx.config.provider === 'gitlab') {
     const projectId = encodeURIComponent(params.repoSlug)
     const glState =
@@ -854,7 +931,6 @@ export async function listMergeRequests(
 
     const query: Record<string, string | number | undefined> = {
       state: glState,
-      per_page: 50,
       order_by: 'updated_at',
       sort: 'desc',
       search: params.search?.trim() || undefined,
@@ -867,12 +943,13 @@ export async function listMergeRequests(
       query.reviewer_username = currentUser
     }
 
-    const res = await apiRequest<Record<string, unknown>[]>(ctx, {
+    const rows = await fetchPaginatedArray(ctx, {
       path: `/projects/${projectId}/merge_requests`,
       query,
+      perPage: 50,
+      maxPages: 3,
       signal: params.signal
     })
-    const rows = Array.isArray(res.data) ? res.data : []
     const items = rows.map((r) => normalizeGitLabMrSummary(r, ctx.config.host, params.repoSlug, currentUser))
 
     const assignees = Array.from(new Set(items.flatMap((i) => i.assignees))).sort()
@@ -893,12 +970,13 @@ export async function listMergeRequests(
 
   // GitHub
   const ghState = stateFilter === 'open' ? 'open' : stateFilter === 'all' ? 'all' : 'closed'
-  const res = await apiRequest<Record<string, unknown>[]>(ctx, {
+  const rows = await fetchPaginatedArray(ctx, {
     path: `/repos/${params.repoSlug}/pulls`,
-    query: { state: ghState, per_page: 50, sort: 'updated', direction: 'desc' },
+    query: { state: ghState, sort: 'updated', direction: 'desc' },
+    perPage: 50,
+    maxPages: 3,
     signal: params.signal
   })
-  const rows = Array.isArray(res.data) ? res.data : []
   let items = rows.map((r) => normalizeGitHubPrSummary(r, ctx.config.host, params.repoSlug))
 
   if (stateFilter === 'merged') {
@@ -1179,9 +1257,9 @@ export async function getMergeRequestDetail(
   const baseObj = (rawPr.base ?? {}) as { sha?: string }
   const headSha = base.headSha
 
-  // CI check-runs + GraphQL reviewThreads in parallel
+  // CI check-runs + legacy commit statuses + GraphQL reviewThreads in parallel
   const [owner, repoName] = params.repoSlug.split('/')
-  const [checksRes, threadsData] = await Promise.all([
+  const [checksRes, commitStatusRes, threadsData] = await Promise.all([
     headSha
       ? apiRequest<{ check_runs?: Record<string, unknown>[] }>(ctx, {
           path: `/repos/${params.repoSlug}/commits/${headSha}/check-runs`,
@@ -1189,6 +1267,12 @@ export async function getMergeRequestDetail(
           signal: params.signal
         }).catch(() => ({ data: { check_runs: [] } }))
       : Promise.resolve({ data: { check_runs: [] } }),
+    headSha
+      ? apiRequest<{ statuses?: Record<string, unknown>[] }>(ctx, {
+          path: `/repos/${params.repoSlug}/commits/${headSha}/status`,
+          signal: params.signal
+        }).catch(() => ({ data: { statuses: [] } }))
+      : Promise.resolve({ data: { statuses: [] } }),
     owner && repoName
       ? githubGraphql<{
           repository?: {
@@ -1252,9 +1336,25 @@ export async function getMergeRequestDetail(
       webUrl: cr.html_url ? String(cr.html_url) : null
     })
   )
+  for (const st of Array.isArray(commitStatusRes.data?.statuses) ? commitStatusRes.data.statuses : []) {
+    const rawState = String(st.state || '').toLowerCase()
+    const mapped: MrCiStatus =
+      rawState === 'success'
+        ? 'passed'
+        : rawState === 'failure' || rawState === 'error'
+          ? 'failed'
+          : rawState === 'pending'
+            ? 'pending'
+            : 'none'
+    ciChecks.push({
+      name: String(st.context || 'status'),
+      status: mapped,
+      webUrl: st.target_url ? String(st.target_url) : null
+    })
+  }
   const ciStatus = aggregateCiStatuses(ciChecks.map((c) => c.status))
 
-  // Reviewer states (latest decisive review per user)
+  // Reviewer states (latest decisive review per user, including DISMISSED)
   const reviewerMap = new Map<string, MrReviewerStatus>()
   for (const r of Array.isArray(rawPr.requested_reviewers) ? rawPr.requested_reviewers : []) {
     const u = r as { login?: string }
@@ -1270,11 +1370,11 @@ export async function getMergeRequestDetail(
     const u = (rev.user ?? {}) as { login?: string }
     const st = String(rev.state || '').toUpperCase()
     if (!u.login) continue
-    if (st === 'APPROVED' || st === 'CHANGES_REQUESTED') {
+    if (st === 'APPROVED' || st === 'CHANGES_REQUESTED' || st === 'DISMISSED') {
       reviewerMap.set(u.login, {
         username: u.login,
         name: u.login,
-        state: st === 'APPROVED' ? 'approved' : 'changes_requested',
+        state: st === 'APPROVED' ? 'approved' : st === 'CHANGES_REQUESTED' ? 'changes_requested' : 'pending',
         isMe: Boolean(currentUser && u.login.toLowerCase() === currentUser.toLowerCase())
       })
     }
@@ -1555,16 +1655,20 @@ export async function createMergeRequest(
   const pr = normalizeGitHubPrSummary(createRes.data, ctx.config.host, params.repoSlug)
 
   // Post-creation metadata (reviewers, assignees, labels, milestone)
-  const postTasks: Promise<unknown>[] = []
+  const metaErrors: string[] = []
+  let updatedAnyMeta = false
   if (input.reviewerUsernames && input.reviewerUsernames.length > 0) {
-    postTasks.push(
-      apiRequest(ctx, {
+    updatedAnyMeta = true
+    try {
+      await apiRequest(ctx, {
         method: 'POST',
         path: `/repos/${params.repoSlug}/pulls/${pr.number}/requested_reviewers`,
         body: { reviewers: input.reviewerUsernames },
         signal: params.signal
-      }).catch(() => undefined)
-    )
+      })
+    } catch (err) {
+      metaErrors.push(`reviewers: ${err instanceof Error ? err.message : String(err)}`)
+    }
   }
   const issuePatch: Record<string, unknown> = {}
   if (input.assigneeUsernames && input.assigneeUsernames.length > 0) {
@@ -1577,16 +1681,32 @@ export async function createMergeRequest(
     issuePatch.milestone = Number(input.milestone)
   }
   if (Object.keys(issuePatch).length > 0) {
-    postTasks.push(
-      apiRequest(ctx, {
+    updatedAnyMeta = true
+    try {
+      await apiRequest(ctx, {
         method: 'PATCH',
         path: `/repos/${params.repoSlug}/issues/${pr.number}`,
         body: issuePatch,
         signal: params.signal
-      }).catch(() => undefined)
+      })
+    } catch (err) {
+      metaErrors.push(`metadata: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  if (metaErrors.length > 0) {
+    throw new GitCommandError(
+      `Created Pull Request #${pr.number}, but applying metadata failed (${metaErrors.join('; ')}).`
     )
   }
-  await Promise.all(postTasks)
+  if (updatedAnyMeta) {
+    const refreshed = await apiRequest<Record<string, unknown>>(ctx, {
+      path: `/repos/${params.repoSlug}/pulls/${pr.number}`,
+      signal: params.signal
+    }).catch(() => null)
+    if (refreshed?.data) {
+      return normalizeGitHubPrSummary(refreshed.data, ctx.config.host, params.repoSlug)
+    }
+  }
   return pr
 }
 
@@ -1726,20 +1846,21 @@ export async function approveMergeRequest(
       path: `/repos/${params.repoSlug}/pulls/${params.number}/reviews`,
       signal: params.signal
     })
-    const myApproval = (Array.isArray(reviewsRes.data) ? reviewsRes.data : [])
-      .reverse()
-      .find(
-        (r) =>
-          String(r.state || '').toUpperCase() === 'APPROVED' &&
-          currentUser &&
-          String((r.user as { login?: string })?.login || '').toLowerCase() === currentUser.toLowerCase()
+    const myDecisiveReviews = (Array.isArray(reviewsRes.data) ? reviewsRes.data : []).filter((r) => {
+      const st = String(r.state || '').toUpperCase()
+      return (
+        (st === 'APPROVED' || st === 'CHANGES_REQUESTED' || st === 'DISMISSED') &&
+        currentUser &&
+        String((r.user as { login?: string })?.login || '').toLowerCase() === currentUser.toLowerCase()
       )
-    if (!myApproval?.id) {
+    })
+    const latestReview = myDecisiveReviews[myDecisiveReviews.length - 1]
+    if (!latestReview?.id || String(latestReview.state || '').toUpperCase() !== 'APPROVED') {
       throw new GitCommandError('No active approval review found to dismiss.')
     }
     await apiRequest(ctx, {
       method: 'PUT',
-      path: `/repos/${params.repoSlug}/pulls/${params.number}/reviews/${myApproval.id}/dismissals`,
+      path: `/repos/${params.repoSlug}/pulls/${params.number}/reviews/${latestReview.id}/dismissals`,
       body: { message: 'Approval revoked from Multi SCM' },
       signal: params.signal
     })
@@ -1861,12 +1982,17 @@ export async function mergeMergeRequest(
     throw err
   }
 
-  if (params.deleteSourceBranch && params.sourceBranch && !params.isCrossFork) {
-    await apiRequest(ctx, {
-      method: 'DELETE',
-      path: `/repos/${params.repoSlug}/git/refs/heads/${encodeURIComponent(params.sourceBranch)}`,
-      signal: params.signal
-    }).catch(() => undefined)
+  if (params.deleteSourceBranch && params.sourceBranch && params.isCrossFork === false) {
+    try {
+      await apiRequest(ctx, {
+        method: 'DELETE',
+        path: `/repos/${params.repoSlug}/git/refs/heads/${encodeURIComponent(params.sourceBranch)}`,
+        signal: params.signal
+      })
+    } catch (delErr) {
+      const reason = delErr instanceof Error ? delErr.message : String(delErr)
+      return `Merged Pull Request #${params.number}, but deleting branch "${params.sourceBranch}" failed: ${reason}`
+    }
   }
 
   return `Merged Pull Request #${params.number}.`
@@ -1938,22 +2064,28 @@ export async function fetchNeedsReviewSummary(params: {
 
   const TTL_MS = 90_000
   for (const [hostKey, entry] of hostRepoIndex.entries()) {
-    const cacheKey = `needs-review:${hostKey}`
+    const accountHint = entry.ctx.effectiveUser || maskSecretToken(entry.ctx.token) || 'anon'
+    const cacheKey = `needs-review:${hostKey}:${accountHint}`
     const cached = needsReviewCache.get(cacheKey)
-    let openMrs: MrSummary[] = []
+    let openMrs: MrSummary[] = cached?.items ?? []
 
     if (!params.refresh && cached && Date.now() - cached.fetchedAt < TTL_MS) {
       openMrs = cached.items
     } else {
+      const reqGen = (needsReviewGenByKey.get(cacheKey) ?? 0) + 1
+      needsReviewGenByKey.set(cacheKey, reqGen)
       try {
         const currentUser = await resolveCurrentUsername(entry.ctx, params.signal)
+        if (!currentUser) {
+          throw new GitCommandError(`Could not determine authenticated username on ${hostKey}.`)
+        }
         if (entry.ctx.config.provider === 'gitlab') {
           const query: Record<string, string | number | undefined> = {
             state: 'opened',
             scope: 'all',
+            reviewer_username: currentUser,
             per_page: 100
           }
-          if (currentUser) query.reviewer_username = currentUser
           const res = await apiRequest<Record<string, unknown>[]>(entry.ctx, {
             path: '/merge_requests',
             query,
@@ -1970,11 +2102,13 @@ export async function fetchNeedsReviewSummary(params: {
               const slug = slugMatch ? slugMatch[1] : ''
               return normalizeGitLabMrSummary(r, hostKey, slug, currentUser)
             })
-            needsReviewCache.set(cacheKey, {
-              fetchedAt: Date.now(),
-              etag: res.etag,
-              items: openMrs
-            })
+            if (needsReviewGenByKey.get(cacheKey) === reqGen) {
+              needsReviewCache.set(cacheKey, {
+                fetchedAt: Date.now(),
+                etag: res.etag,
+                items: openMrs
+              })
+            }
           }
         } else {
           const res = await apiRequest<{ items?: Record<string, unknown>[] }>(entry.ctx, {
@@ -1987,12 +2121,21 @@ export async function fetchNeedsReviewSummary(params: {
             openMrs = cached.items
           } else {
             const rows = Array.isArray(res.data?.items) ? res.data.items : []
-            openMrs = rows.map((r) => {
+            const matchedItems: MrSummary[] = []
+            for (const r of rows) {
               const repoUrl = String(r.repository_url || '')
               const slugMatch = /\/repos\/([^/]+\/[^/]+)$/i.exec(repoUrl)
               const slug = slugMatch ? slugMatch[1] : ''
               const num = Number(r.number ?? 0)
-              return {
+              let sourceBranch = ''
+              if (slug && entry.reposBySlug.has(slug.toLowerCase()) && num > 0) {
+                const prDetail = await apiRequest<{ head?: { ref?: string } }>(entry.ctx, {
+                  path: `/repos/${slug}/pulls/${num}`,
+                  signal: params.signal
+                }).catch(() => null)
+                sourceBranch = String(prDetail?.data?.head?.ref || '')
+              }
+              matchedItems.push({
                 id: String(r.id ?? num),
                 number: num,
                 displayId: `#${num}`,
@@ -2002,13 +2145,13 @@ export async function fetchNeedsReviewSummary(params: {
                 title: String(r.title || ''),
                 state: 'open',
                 draft: Boolean(r.draft),
-                sourceBranch: '',
+                sourceBranch,
                 targetBranch: '',
                 sourceRepoSlug: null,
-                isCrossFork: false,
+                isCrossFork: true,
                 author: String((r.user as { login?: string })?.login || ''),
                 assignees: [],
-                reviewers: currentUser ? [currentUser] : [],
+                reviewers: [currentUser],
                 milestone: null,
                 labels: [],
                 webUrl: String(r.html_url || ''),
@@ -2016,24 +2159,29 @@ export async function fetchNeedsReviewSummary(params: {
                 updatedAt: String(r.updated_at || ''),
                 ciStatus: 'none',
                 approvalsCount: 0,
-                approvalsRequired: 1,
+                approvalsRequired: 0,
                 approvedByMe: false,
                 unresolvedCount: 0,
                 hasConflicts: false,
-                mergeable: true,
+                mergeable: false,
                 mergeStatusText: 'open',
                 headSha: ''
-              }
-            })
-            needsReviewCache.set(cacheKey, {
-              fetchedAt: Date.now(),
-              etag: res.etag,
-              items: openMrs
-            })
+              })
+            }
+            openMrs = matchedItems
+            if (needsReviewGenByKey.get(cacheKey) === reqGen) {
+              needsReviewCache.set(cacheKey, {
+                fetchedAt: Date.now(),
+                etag: res.etag,
+                items: openMrs
+              })
+            }
           }
         }
       } catch (err) {
         errors.push(`${hostKey}: ${err instanceof Error ? err.message : String(err)}`)
+        // Retain cached items as fallback when refresh fails
+        openMrs = cached?.items ?? []
       }
     }
 

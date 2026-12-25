@@ -65,6 +65,59 @@ export function toPosixPath(inputPath: string): string {
   return inputPath.replace(/\\/g, '/')
 }
 
+export function isPathInsideDir(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(normalizeFsPath(rootDir), normalizeFsPath(candidatePath))
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel)
+}
+
+export function toLiteralPathspec(filePath: string): string {
+  return `:(literal)${filePath}`
+}
+
+async function readRepoFileBounded(
+  repoPath: string,
+  relFilePath: string,
+  maxBytes: number
+): Promise<{ buffer: Buffer; totalSize: number; truncated: boolean }> {
+  const repoNormalized = normalizeFsPath(repoPath)
+  const absPath = path.resolve(repoNormalized, relFilePath)
+  if (!isPathInsideDir(repoNormalized, absPath)) {
+    throw new GitCommandError('File path is outside the Git repository.')
+  }
+
+  const [realRepo, realTarget] = await Promise.all([
+    fs.realpath(repoNormalized),
+    fs.realpath(absPath)
+  ])
+  if (!isPathInsideDir(realRepo, realTarget)) {
+    throw new GitCommandError('Symlink target resolves outside the Git repository.')
+  }
+
+  const stat = await fs.stat(realTarget)
+  if (!stat.isFile()) {
+    throw new GitCommandError('Target path is not a regular file.')
+  }
+
+  const toRead = Math.min(stat.size, maxBytes)
+  const fh = await fs.open(realTarget, 'r')
+  try {
+    const buf = Buffer.alloc(toRead)
+    let offset = 0
+    while (offset < toRead) {
+      const { bytesRead } = await fh.read(buf, offset, toRead - offset, offset)
+      if (bytesRead <= 0) break
+      offset += bytesRead
+    }
+    return {
+      buffer: offset < toRead ? buf.subarray(0, offset) : buf,
+      totalSize: stat.size,
+      truncated: stat.size > maxBytes
+    }
+  } finally {
+    await fh.close()
+  }
+}
+
 export async function runGit(
   cwd: string,
   args: string[],
@@ -88,6 +141,7 @@ export async function runGit(
     const stderrChunks: Buffer[] = []
     let stdoutBytes = 0
     let stderrBytes = 0
+    let stdoutTruncated = false
     const maxBytes = 12 * 1024 * 1024
     let settled = false
 
@@ -100,16 +154,32 @@ export async function runGit(
 
     child.stdout.on('data', (chunk: Buffer) => {
       if (stdoutBytes < maxBytes) {
-        stdoutChunks.push(chunk)
-        stdoutBytes += chunk.length
+        const remaining = maxBytes - stdoutBytes
+        stdoutChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk)
+        stdoutBytes += Math.min(chunk.length, remaining)
+        if (chunk.length > remaining) stdoutTruncated = true
+      } else {
+        stdoutTruncated = true
       }
     })
 
     child.stderr.on('data', (chunk: Buffer) => {
       if (stderrBytes < maxBytes) {
-        stderrChunks.push(chunk)
-        stderrBytes += chunk.length
+        const remaining = maxBytes - stderrBytes
+        stderrChunks.push(chunk.length > remaining ? chunk.subarray(0, remaining) : chunk)
+        stderrBytes += Math.min(chunk.length, remaining)
       }
+    })
+
+    child.stdin.on('error', (err: NodeJS.ErrnoException) => {
+      if (err.code === 'EPIPE' || err.code === 'ERR_STREAM_DESTROYED') {
+        return
+      }
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.kill()
+      reject(new GitCommandError(`Failed writing stdin to git: ${err.message}`))
     })
 
     child.on('error', (err: NodeJS.ErrnoException) => {
@@ -127,6 +197,14 @@ export async function runGit(
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (stdoutTruncated && !allowFailure) {
+        reject(
+          new GitCommandError(
+            `Git command output exceeded maximum buffer limit (${Math.round(maxBytes / (1024 * 1024))} MB): git ${args[0] ?? ''}`
+          )
+        )
+        return
+      }
       const stdout = Buffer.concat(stdoutChunks).toString('utf8')
       const stderr = Buffer.concat(stderrChunks).toString('utf8')
       const exitCode = code ?? 1
@@ -314,15 +392,21 @@ export function parseRemotesOutput(
 }
 
 function sanitizeRemoteForDisplay(rawUrl: string): string {
-  if (!/^https?:\/\//i.test(rawUrl)) return rawUrl
-  try {
-    const parsed = new URL(rawUrl)
-    parsed.username = ''
-    parsed.password = ''
-    return parsed.toString()
-  } catch {
-    return rawUrl
+  if (/^(https?|ssh|git):\/\//i.test(rawUrl)) {
+    try {
+      const parsed = new URL(rawUrl)
+      if (parsed.password) {
+        parsed.password = ''
+      }
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        parsed.username = ''
+      }
+      return parsed.toString()
+    } catch {
+      return rawUrl
+    }
   }
+  return rawUrl
 }
 
 function mapStatusChar(ch: string): FileChangeStatus {
@@ -522,15 +606,22 @@ export function parseIgnoredDirs(raw: string): Set<string> {
 
 export async function discoverGitRepos(
   rootDir: string,
-  options: { maxDepth: number; ignoredDirs: Set<string> }
+  options: { maxDepth: number; ignoredDirs: Set<string>; onTruncated?: (limit: number) => void }
 ): Promise<string[]> {
   const normalizedRoot = normalizeFsPath(rootDir)
   const found: string[] = []
   const seen = new Set<string>()
   let visitedDirs = 0
+  let truncatedNotified = false
 
   async function walk(dir: string, depth: number): Promise<void> {
-    if (visitedDirs >= MAX_SCAN_DIRS) return
+    if (visitedDirs >= MAX_SCAN_DIRS) {
+      if (!truncatedNotified) {
+        truncatedNotified = true
+        options.onTruncated?.(MAX_SCAN_DIRS)
+      }
+      return
+    }
     visitedDirs += 1
 
     const dotGit = path.join(dir, '.git')
@@ -598,7 +689,7 @@ export async function getRepoSnapshot(
     const rel = path.relative(normalizeFsPath(workspaceRoot), normalized)
     if (rel === '') {
       relativePath = '.'
-    } else if (!rel.startsWith('..') && !path.isAbsolute(rel)) {
+    } else if (isPathInsideDir(workspaceRoot, normalized)) {
       relativePath = toPosixPath(rel)
     } else {
       relativePath = normalized
@@ -617,6 +708,7 @@ export async function getRepoSnapshot(
     const parsed = parsePorcelainV2(statusRes.stdout)
     const remotes = parseRemotesOutput(remotesRes.stdout, hostProviderOverrides)
     const primary = pickPrimaryRemote(remotes)
+    const hostingRemote = pickHostingRemote(remotes) ?? primary
     const primaryProvider: GitProvider = primary?.provider ?? 'git'
     const totalChanges =
       parsed.staged.length + parsed.unstaged.length + parsed.untracked.length + parsed.conflicts.length
@@ -637,8 +729,8 @@ export async function getRepoSnapshot(
       state: opState,
       remotes,
       primaryProvider,
-      webUrl: primary?.webUrl ?? null,
-      newMrUrl: buildNewMrUrl(primary, parsed.branch),
+      webUrl: hostingRemote?.webUrl ?? primary?.webUrl ?? null,
+      newMrUrl: buildNewMrUrl(hostingRemote, parsed.branch),
       staged: parsed.staged,
       unstaged: parsed.unstaged,
       untracked: parsed.untracked,
@@ -697,16 +789,17 @@ export async function runWithConcurrency<T, R>(
 
 export async function stageFiles(repoPath: string, paths: string[]): Promise<void> {
   if (paths.length === 0) return
-  await runGit(repoPath, ['add', '--', ...paths])
+  await runGit(repoPath, ['add', '--', ...paths.map(toLiteralPathspec)])
 }
 
 export async function unstageFiles(repoPath: string, paths: string[]): Promise<void> {
   if (paths.length === 0) return
+  const literalPaths = paths.map(toLiteralPathspec)
   const headCheck = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true })
   if (headCheck.exitCode === 0) {
-    await runGit(repoPath, ['restore', '--staged', '--', ...paths])
+    await runGit(repoPath, ['restore', '--staged', '--', ...literalPaths])
   } else {
-    await runGit(repoPath, ['rm', '--cached', '-r', '--', ...paths])
+    await runGit(repoPath, ['rm', '--cached', '-r', '--', ...literalPaths])
   }
 }
 
@@ -729,11 +822,47 @@ export async function discardFiles(
 ): Promise<void> {
   const tracked = entries.filter((e) => !e.untracked).map((e) => e.path)
   const untracked = entries.filter((e) => e.untracked).map((e) => e.path)
+  const trackedSpecs = tracked.map(toLiteralPathspec)
+  const untrackedSpecs = untracked.map(toLiteralPathspec)
+
+  if (tracked.length > 0 && untracked.length > 0) {
+    // Back up tracked working-tree/index state before running mixed destructive operations
+    const headCheck = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true })
+    const backupPatch =
+      headCheck.exitCode === 0
+        ? await runGit(repoPath, ['diff', '--binary', 'HEAD', '--', ...trackedSpecs], {
+            allowFailure: true
+          })
+        : null
+    if (headCheck.exitCode === 0) {
+      await runGit(repoPath, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...trackedSpecs])
+    } else {
+      await runGit(repoPath, ['rm', '--cached', '-r', '-f', '--', ...trackedSpecs])
+    }
+    try {
+      await runGit(repoPath, ['clean', '-fd', '--', ...untrackedSpecs])
+    } catch (cleanErr) {
+      if (backupPatch?.exitCode === 0 && backupPatch.stdout) {
+        await runGit(repoPath, ['apply', '--whitespace=nowarn'], {
+          stdin: backupPatch.stdout,
+          allowFailure: true
+        })
+      }
+      throw cleanErr
+    }
+    return
+  }
+
   if (tracked.length > 0) {
-    await runGit(repoPath, ['checkout', '--', ...tracked])
+    const headCheck = await runGit(repoPath, ['rev-parse', '--verify', 'HEAD'], { allowFailure: true })
+    if (headCheck.exitCode === 0) {
+      await runGit(repoPath, ['restore', '--source=HEAD', '--staged', '--worktree', '--', ...trackedSpecs])
+    } else {
+      await runGit(repoPath, ['rm', '--cached', '-r', '-f', '--', ...trackedSpecs])
+    }
   }
   if (untracked.length > 0) {
-    await runGit(repoPath, ['clean', '-fd', '--', ...untracked])
+    await runGit(repoPath, ['clean', '-fd', '--', ...untrackedSpecs])
   }
 }
 
@@ -816,6 +945,13 @@ export function parseUnifiedDiff(rawText: string): {
       continue
     }
 
+    if (line.startsWith('diff --git ')) {
+      oldLine = null
+      newLine = null
+      lines.push({ type: 'meta', text: line, oldLine: null, newLine: null })
+      continue
+    }
+
     if (line.startsWith('@@ ')) {
       const hunkMatch = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line)
       if (hunkMatch) {
@@ -826,8 +962,32 @@ export function parseUnifiedDiff(rawText: string): {
       continue
     }
 
+    if (oldLine !== null && newLine !== null) {
+      if (line.startsWith('+')) {
+        additions += 1
+        lines.push({ type: 'add', text: line.slice(1), oldLine: null, newLine })
+        newLine += 1
+        continue
+      }
+      if (line.startsWith('-')) {
+        deletions += 1
+        lines.push({ type: 'del', text: line.slice(1), oldLine, newLine: null })
+        oldLine += 1
+        continue
+      }
+      if (line.startsWith(' ')) {
+        lines.push({ type: 'context', text: line.slice(1), oldLine, newLine })
+        oldLine += 1
+        newLine += 1
+        continue
+      }
+      if (line.startsWith('\\')) {
+        lines.push({ type: 'meta', text: line, oldLine: null, newLine: null })
+        continue
+      }
+    }
+
     if (
-      line.startsWith('diff --git ') ||
       line.startsWith('index ') ||
       line.startsWith('--- ') ||
       line.startsWith('+++ ') ||
@@ -840,24 +1000,6 @@ export function parseUnifiedDiff(rawText: string): {
       lines.push({ type: 'meta', text: line, oldLine: null, newLine: null })
       continue
     }
-
-    if (oldLine !== null && newLine !== null) {
-      if (line.startsWith('+')) {
-        additions += 1
-        lines.push({ type: 'add', text: line.slice(1), oldLine: null, newLine })
-        newLine += 1
-      } else if (line.startsWith('-')) {
-        deletions += 1
-        lines.push({ type: 'del', text: line.slice(1), oldLine, newLine: null })
-        oldLine += 1
-      } else if (line.startsWith(' ')) {
-        lines.push({ type: 'context', text: line.slice(1), oldLine, newLine })
-        oldLine += 1
-        newLine += 1
-      } else if (line.startsWith('\\')) {
-        lines.push({ type: 'meta', text: line, oldLine: null, newLine: null })
-      }
-    }
   }
 
   return { lines, additions, deletions, binary, truncated }
@@ -869,14 +1011,12 @@ export async function getFileDiff(
   options: { staged: boolean; untracked?: boolean }
 ): Promise<DiffResult> {
   if (options.untracked && !options.staged) {
-    const absPath = path.resolve(repoPath, filePath)
     const repoNormalized = normalizeFsPath(repoPath)
-    const relCheck = path.relative(repoNormalized, absPath)
-    if (relCheck.startsWith('..') || path.isAbsolute(relCheck)) {
-      throw new GitCommandError('File path is outside the Git repository.')
-    }
-
-    const buf = await fs.readFile(absPath)
+    const { buffer: buf, truncated: sizeTruncated } = await readRepoFileBounded(
+      repoNormalized,
+      filePath,
+      MAX_DIFF_CHARS
+    )
     const sampleLen = Math.min(buf.length, 4096)
     let isBinary = false
     for (let i = 0; i < sampleLen; i++) {
@@ -900,13 +1040,21 @@ export async function getFileDiff(
       }
     }
 
-    let truncated = buf.length > MAX_DIFF_CHARS
-    const text = buf.subarray(0, MAX_DIFF_CHARS).toString('utf8')
-    const fileLines = text.split(/\r?\n/)
-    const lines: DiffLine[] = [
-      { type: 'meta', text: `New untracked file: ${filePath}`, oldLine: null, newLine: null },
-      { type: 'hunk', text: `@@ -0,0 +1,${fileLines.length} @@`, oldLine: null, newLine: null }
-    ]
+    let truncated = sizeTruncated
+    const rawText = buf.toString('utf8')
+    const normalizedText = rawText.endsWith('\r\n')
+      ? rawText.slice(0, -2)
+      : rawText.endsWith('\n')
+        ? rawText.slice(0, -1)
+        : rawText
+    const fileLines = rawText.length === 0 ? [] : normalizedText.split(/\r?\n/)
+    const lines: DiffLine[] =
+      fileLines.length === 0
+        ? [{ type: 'meta', text: `New empty untracked file: ${filePath}`, oldLine: null, newLine: null }]
+        : [
+            { type: 'meta', text: `New untracked file: ${filePath}`, oldLine: null, newLine: null },
+            { type: 'hunk', text: `@@ -0,0 +1,${fileLines.length} @@`, oldLine: null, newLine: null }
+          ]
     let additions = 0
     for (let i = 0; i < fileLines.length; i++) {
       if (lines.length >= MAX_DIFF_LINES) {
@@ -932,9 +1080,9 @@ export async function getFileDiff(
 
   const args = ['diff', '--unified=3', '--no-color']
   if (options.staged) args.push('--cached')
-  args.push('--', filePath)
+  args.push('--', toLiteralPathspec(filePath))
 
-  const res = await runGit(repoPath, args, { allowFailure: true })
+  const res = await runGit(repoPath, args)
   const parsed = parseUnifiedDiff(res.stdout)
   return {
     repoPath: normalizeFsPath(repoPath),
@@ -964,8 +1112,7 @@ export async function listBranches(repoPath: string): Promise<BranchInfo[]> {
 
   const res = await runGit(
     repoPath,
-    ['for-each-ref', '--sort=-committerdate', `--format=${format}`, 'refs/heads', 'refs/remotes'],
-    { allowFailure: true }
+    ['for-each-ref', '--sort=-committerdate', `--format=${format}`, 'refs/heads', 'refs/remotes']
   )
 
   const branches: BranchInfo[] = []
@@ -1088,7 +1235,8 @@ export async function listCommits(repoPath: string, limit = 30): Promise<CommitE
     runGit(repoPath, ['remote', '-v'], { allowFailure: true })
   ])
 
-  const primary = pickPrimaryRemote(parseRemotesOutput(remotesRes.stdout))
+  const parsedRemotes = parseRemotesOutput(remotesRes.stdout)
+  const primary = pickHostingRemote(parsedRemotes) ?? pickPrimaryRemote(parsedRemotes)
   const commits: CommitEntry[] = []
   for (const line of logRes.stdout.split(/\r?\n/)) {
     if (!line.trim()) continue
@@ -1113,12 +1261,24 @@ export async function listCommits(repoPath: string, limit = 30): Promise<CommitE
 
 export async function getCommitDetail(repoPath: string, hash: string): Promise<CommitDetail> {
   const sep = '\x1f'
-  const [metaRes, numstatRes, patchRes, remotesRes] = await Promise.all([
+  const [metaRes, numstatRes, nameStatusRes, patchRes, remotesRes] = await Promise.all([
     runGit(repoPath, ['show', '-s', `--format=%H${sep}%h${sep}%an${sep}%ae${sep}%ai${sep}%s${sep}%b`, hash]),
     runGit(repoPath, ['show', '--numstat', '--format=', hash], { allowFailure: true }),
+    runGit(repoPath, ['show', '--name-status', '--format=', hash], { allowFailure: true }),
     runGit(repoPath, ['show', '--format=', '--unified=3', '--no-color', hash], { allowFailure: true }),
     runGit(repoPath, ['remote', '-v'], { allowFailure: true })
   ])
+
+  const statusByPath = new Map<string, string>()
+  for (const line of nameStatusRes.stdout.split(/\r?\n/)) {
+    if (!line.trim()) continue
+    const parts = line.split('\t')
+    if (parts.length >= 2) {
+      const st = parts[0][0] || 'M'
+      const p = parts[parts.length - 1]
+      statusByPath.set(p, st)
+    }
+  }
 
   const [fullHash, shortHash, author, authorEmail, date, subject, ...bodyParts] = metaRes.stdout.split(sep)
   const files: { path: string; status: string; additions: number; deletions: number }[] = []
@@ -1128,11 +1288,13 @@ export async function getCommitDetail(repoPath: string, hash: string): Promise<C
     if (!match) continue
     const additions = match[1] === '-' ? 0 : Number.parseInt(match[1], 10)
     const deletions = match[2] === '-' ? 0 : Number.parseInt(match[2], 10)
-    files.push({ path: match[3], status: 'M', additions, deletions })
+    const filePath = match[3]
+    files.push({ path: filePath, status: statusByPath.get(filePath) ?? 'M', additions, deletions })
   }
 
   const parsedPatch = parseUnifiedDiff(patchRes.stdout)
-  const primary = pickPrimaryRemote(parseRemotesOutput(remotesRes.stdout))
+  const parsedRemotes = parseRemotesOutput(remotesRes.stdout)
+  const primary = pickHostingRemote(parsedRemotes) ?? pickPrimaryRemote(parsedRemotes)
 
   return {
     hash: fullHash?.trim() || hash,
@@ -1225,10 +1387,8 @@ export async function getCommitDiffContext(
     const snippets: string[] = []
     for (const f of parsed.untracked.slice(0, 6)) {
       if (LOCKFILE_NAMES.has(path.basename(f.path).toLowerCase())) continue
-      const absFile = path.resolve(normalized, f.path)
       try {
-        const buf = await fs.readFile(absFile)
-        const sample = buf.subarray(0, 2048)
+        const { buffer: sample } = await readRepoFileBounded(normalized, f.path, 2048)
         let isBinary = false
         for (let i = 0; i < sample.length; i++) {
           if (sample[i] === 0) {
@@ -1242,7 +1402,7 @@ export async function getCommitDiffContext(
           snippets.push(`+++ ${f.path} (new file)\n${sample.toString('utf8')}`)
         }
       } catch {
-        // Ignore unreadable untracked files
+        // Ignore unreadable or outside-repo symlinked untracked files
       }
     }
     if (snippets.length > 0) {
@@ -1330,13 +1490,13 @@ export async function detectMrTemplates(
     const key = pathKey(full)
     if (seen.has(key)) return
     try {
-      const stat = await fs.stat(full)
-      if (!stat.isFile() || stat.size > 64_000) return
-      const content = await fs.readFile(full, 'utf8')
+      const { buffer, truncated } = await readRepoFileBounded(repoPath, relPath, 64_000)
+      if (truncated) return
+      const content = buffer.toString('utf8')
       seen.add(key)
       templates.push({ name: displayName, path: toPosixPath(relPath), content })
     } catch {
-      // Template does not exist
+      // Template does not exist or symlink escapes repo
     }
   }
 
@@ -1391,7 +1551,11 @@ async function resolveGitRef(repoPath: string, branch: string, remoteName: strin
     { allowFailure: true }
   )
   if (remoteCheck.exitCode === 0) return `refs/remotes/${remoteName}/${branch}`
-  return branch
+  const directCheck = await runGit(repoPath, ['rev-parse', '--verify', `${branch}^{commit}`], {
+    allowFailure: true
+  })
+  if (directCheck.exitCode === 0) return branch
+  throw new GitCommandError(`Branch or ref "${branch}" could not be resolved locally.`)
 }
 
 export async function getBranchCompareContext(
@@ -1417,22 +1581,21 @@ export async function getBranchCompareContext(
   if (remoteSrcCheck.exitCode === 0) {
     const cntRes = await runGit(
       normalized,
-      ['rev-list', '--count', `refs/remotes/${remoteName}/${params.sourceBranch}..${srcRef}`],
-      { allowFailure: true }
+      ['rev-list', '--count', `refs/remotes/${remoteName}/${params.sourceBranch}..${srcRef}`]
     )
     unpushedCommits = Number.parseInt(cntRes.stdout.trim(), 10) || 0
   } else {
-    const cntRes = await runGit(normalized, ['rev-list', '--count', `${tgtRef}..${srcRef}`], {
-      allowFailure: true
-    })
+    const cntRes = await runGit(normalized, ['rev-list', '--count', `${tgtRef}..${srcRef}`])
     unpushedCommits = Number.parseInt(cntRes.stdout.trim(), 10) || 0
   }
 
-  const [logRes, nameStatusRes] = await Promise.all([
-    runGit(normalized, ['log', '-n', '30', '--format=%s', `${tgtRef}..${srcRef}`], { allowFailure: true }),
-    runGit(normalized, ['diff', '--name-status', `${tgtRef}...${srcRef}`], { allowFailure: true })
+  const [aheadRes, logRes, nameStatusRes] = await Promise.all([
+    runGit(normalized, ['rev-list', '--count', `${tgtRef}..${srcRef}`]),
+    runGit(normalized, ['log', '-n', '30', '--format=%s', `${tgtRef}..${srcRef}`]),
+    runGit(normalized, ['diff', '--name-status', `${tgtRef}...${srcRef}`])
   ])
 
+  const aheadOfTarget = Number.parseInt(aheadRes.stdout.trim(), 10) || 0
   const commitSubjects = logRes.stdout
     .split(/\r?\n/)
     .map((s) => s.trim())
@@ -1451,14 +1614,13 @@ export async function getBranchCompareContext(
   const diffTargets = changedFiles
     .filter((f) => !LOCKFILE_NAMES.has(path.basename(f.path).toLowerCase()))
     .slice(0, 40)
-    .map((f) => f.path)
+    .map((f) => toLiteralPathspec(f.path))
 
   let diffText = ''
   if (diffTargets.length > 0) {
     const diffRes = await runGit(
       normalized,
-      ['diff', '--unified=2', '--no-color', `${tgtRef}...${srcRef}`, '--', ...diffTargets],
-      { allowFailure: true }
+      ['diff', '--unified=2', '--no-color', `${tgtRef}...${srcRef}`, '--', ...diffTargets]
     )
     diffText = diffRes.stdout
   }
@@ -1476,7 +1638,7 @@ export async function getBranchCompareContext(
     sourceBranch: params.sourceBranch,
     targetBranch: params.targetBranch,
     unpushedCommits,
-    aheadOfTarget: commitSubjects.length,
+    aheadOfTarget,
     commitSubjects,
     fileSummary: fileSummary || '(No file differences detected locally)',
     fileCount: changedFiles.length,
@@ -1556,66 +1718,110 @@ export async function checkoutMrBranch(
     }
   }
 
-  // Check dirty working tree before switching
+  // Check dirty working tree (including untracked files) before switching
   const statusRes = await runGit(normalized, ['status', '--porcelain=v2', '--branch', '-uall', '-z'])
   const parsed = parsePorcelainV2(statusRes.stdout)
   const hasDirty =
-    parsed.staged.length + parsed.unstaged.length + parsed.conflicts.length > 0
+    parsed.staged.length +
+      parsed.unstaged.length +
+      parsed.untracked.length +
+      parsed.conflicts.length >
+    0
   if (hasDirty && !params.stashFirst) {
     return {
       status: 'dirty',
       branch: targetLocalBranch,
       worktreePath: null,
-      message: `Working tree has uncommitted changes. Stash changes before checking out "${targetLocalBranch}"?`
+      message: `Working tree has uncommitted or untracked changes. Stash changes before checking out "${targetLocalBranch}"?`
     }
   }
 
+  let createdStash = false
   if (hasDirty && params.stashFirst) {
     await createStash(normalized, `Auto-stash before checking out ${targetLocalBranch}`, true)
+    createdStash = true
   }
 
-  if (params.isCrossFork) {
-    const virtualRef =
-      params.provider === 'gitlab'
-        ? `refs/merge-requests/${params.number}/head`
-        : `pull/${params.number}/head`
-    await runGit(normalized, ['fetch', params.remoteName, `${virtualRef}:refs/heads/${targetLocalBranch}`, '--force'], {
-      timeoutMs: 60_000
-    })
-    await runGit(normalized, ['switch', targetLocalBranch])
+  try {
+    if (params.isCrossFork) {
+      const virtualRef =
+        params.provider === 'gitlab'
+          ? `refs/merge-requests/${params.number}/head`
+          : `pull/${params.number}/head`
+      const trackingRef = `refs/remotes/${params.remoteName}/${params.provider === 'gitlab' ? 'mr' : 'pr'}-${params.number}`
+      await runGit(normalized, ['fetch', params.remoteName, `+${virtualRef}:${trackingRef}`], {
+        timeoutMs: 60_000
+      })
+      const localExists = await runGit(
+        normalized,
+        ['show-ref', '--verify', `refs/heads/${targetLocalBranch}`],
+        { allowFailure: true }
+      )
+      if (localExists.exitCode === 0) {
+        await runGit(normalized, ['switch', targetLocalBranch])
+        const ffRes = await runGit(normalized, ['merge', '--ff-only', trackingRef], {
+          allowFailure: true
+        })
+        if (ffRes.exitCode !== 0) {
+          throw new GitCommandError(
+            `Switched to "${targetLocalBranch}", but it has local commits that cannot fast-forward to ${trackingRef}. Resolve or reset manually.`
+          )
+        }
+      } else {
+        await runGit(normalized, ['switch', '-c', targetLocalBranch, trackingRef])
+      }
+      return {
+        status: 'checked_out',
+        branch: targetLocalBranch,
+        worktreePath: null,
+        message: `Checked out cross-fork branch "${targetLocalBranch}" from ${params.remoteName}.`
+      }
+    }
+
+    await runGit(normalized, ['fetch', params.remoteName, params.sourceBranch], { timeoutMs: 60_000 })
+    const localExists = await runGit(
+      normalized,
+      ['show-ref', '--verify', `refs/heads/${targetLocalBranch}`],
+      { allowFailure: true }
+    )
+    if (localExists.exitCode === 0) {
+      await runGit(normalized, ['switch', targetLocalBranch])
+      const ffRes = await runGit(
+        normalized,
+        ['merge', '--ff-only', `${params.remoteName}/${params.sourceBranch}`],
+        { allowFailure: true }
+      )
+      if (ffRes.exitCode !== 0) {
+        throw new GitCommandError(
+          `Switched to "${targetLocalBranch}", but it diverged from ${params.remoteName}/${params.sourceBranch} and could not fast-forward.`
+        )
+      }
+    } else {
+      await runGit(normalized, [
+        'switch',
+        '-c',
+        targetLocalBranch,
+        '--track',
+        `${params.remoteName}/${params.sourceBranch}`
+      ])
+    }
+
     return {
       status: 'checked_out',
       branch: targetLocalBranch,
       worktreePath: null,
-      message: `Checked out cross-fork branch "${targetLocalBranch}" from ${params.remoteName}.`
+      message: `Checked out branch "${targetLocalBranch}" from ${params.remoteName}.`
     }
-  }
-
-  await runGit(normalized, ['fetch', params.remoteName, params.sourceBranch], { timeoutMs: 60_000 })
-  const localExists = await runGit(
-    normalized,
-    ['show-ref', '--verify', `refs/heads/${targetLocalBranch}`],
-    { allowFailure: true }
-  )
-  if (localExists.exitCode === 0) {
-    await runGit(normalized, ['switch', targetLocalBranch])
-    await runGit(normalized, ['merge', '--ff-only', `${params.remoteName}/${params.sourceBranch}`], {
-      allowFailure: true
-    })
-  } else {
-    await runGit(normalized, [
-      'switch',
-      '-c',
-      targetLocalBranch,
-      '--track',
-      `${params.remoteName}/${params.sourceBranch}`
-    ])
-  }
-
-  return {
-    status: 'checked_out',
-    branch: targetLocalBranch,
-    worktreePath: null,
-    message: `Checked out branch "${targetLocalBranch}" from ${params.remoteName}.`
+  } catch (err) {
+    if (createdStash) {
+      const popRes = await runGit(normalized, ['stash', 'pop', 'stash@{0}'], { allowFailure: true })
+      const baseMsg = err instanceof Error ? err.message : String(err)
+      if (popRes.exitCode !== 0) {
+        throw new GitCommandError(
+          `${baseMsg} Your changes remain safely stored in stash@{0}.`
+        )
+      }
+    }
+    throw err
   }
 }
