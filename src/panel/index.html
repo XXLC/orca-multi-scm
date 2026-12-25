@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Multi SCM</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app">
+      <header class="topbar">
+        <div class="topbar-row">
+          <div class="workspace-meta">
+            <span class="workspace-title" id="workspace-title">Loading...</span>
+            <span class="pill pill-muted" id="workspace-summary">0 repos</span>
+          </div>
+          <div class="topbar-actions">
+            <button id="btn-refresh" class="icon-btn" title="Refresh all Git repositories" aria-label="Refresh"></button>
+            <button id="btn-fetch-all" class="icon-btn" title="Fetch all Git repositories" aria-label="Fetch all"></button>
+            <button id="btn-view-mode" class="icon-btn" title="Toggle Flat List / Folder Tree" aria-label="Toggle view mode"></button>
+            <button id="btn-only-changed" class="icon-btn" title="Show only repositories with changes" aria-label="Filter changed repositories"></button>
+            <button id="btn-host-auth" class="icon-btn" title="GitLab / GitHub Host Authentication" aria-label="Host authentication"></button>
+            <button id="btn-ai-config" class="icon-btn" title="AI Commit Settings (Agent and Model)" aria-label="AI settings"></button>
+            <button id="btn-pin-repo" class="icon-btn" title="Pin external Git repository" aria-label="Pin Git repository"></button>
+          </div>
+        </div>
+        <div class="filter-row">
+          <input
+            id="search-input"
+            class="search-input"
+            type="search"
+            placeholder="Filter by repository, branch, or file..."
+            aria-label="Search repositories or files"
+          />
+        </div>
+        <div class="provider-tabs" id="provider-tabs" role="tablist" aria-label="Filter by Git provider">
+          <button class="filter-chip active" data-provider="all">All</button>
+          <button class="filter-chip" data-provider="gitlab">GitLab</button>
+          <button class="filter-chip" data-provider="github">GitHub</button>
+          <button class="filter-chip" data-provider="needs-review" id="chip-needs-review">Needs Review</button>
+          <button class="filter-chip" data-provider="git">Other</button>
+        </div>
+      </header>
+
+      <div id="confirm-bar" class="confirm-bar hidden" role="alertdialog" aria-live="polite">
+        <span id="confirm-text" class="confirm-text"></span>
+        <div class="confirm-actions">
+          <button id="confirm-ok" class="btn btn-danger btn-xs">Confirm</button>
+          <button id="confirm-cancel" class="btn btn-ghost btn-xs">Cancel</button>
+        </div>
+      </div>
+
+      <div id="toast-bar" class="toast-bar hidden" role="status" aria-live="polite"></div>
+
+      <main id="repo-list" class="repo-list"></main>
+
+      <div id="pin-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="pin-modal-title">
+        <div class="dialog">
+          <div class="dialog-header">
+            <h2 id="pin-modal-title" class="dialog-title">Pin Git Repository</h2>
+            <button id="pin-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
+          </div>
+          <div class="dialog-body">
+            <label id="pin-path-label" class="field-label" for="pin-path-input">Local Git repository folder path</label>
+            <input
+              id="pin-path-input"
+              class="text-input"
+              type="text"
+              placeholder="e.g., C:\Projects\my-service or /home/user/my-service"
+            />
+            <p id="pin-path-hint" class="field-hint">
+              Supports GitLab, GitHub, or any local Git repository outside the default scan directory.
+            </p>
+            <p id="pin-error" class="field-error hidden"></p>
+          </div>
+          <div class="dialog-footer">
+            <button id="pin-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+            <button id="pin-submit" class="btn btn-primary btn-sm">Pin Repository</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="ai-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
+        <div class="dialog">
+          <div class="dialog-header">
+            <h2 id="ai-modal-title" class="dialog-title">Settings and AI Commit</h2>
+            <button id="ai-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
+          </div>
+          <div class="dialog-body">
+            <div class="field-group">
+              <label id="ai-ui-lang-label" class="field-label" for="ai-ui-lang-select">Panel Display Language</label>
+              <select id="ai-ui-lang-select" class="select-input">
+                <option value="auto">Follow Orca UI language (auto)</option>
+                <option value="en">English</option>
+                <option value="zh">Chinese Simplified (中文（简体）)</option>
+                <option value="zh-Hant">Chinese Traditional (繁體中文（台灣）)</option>
+                <option value="ko">Korean (한국어)</option>
+                <option value="ja">Japanese (日本語)</option>
+                <option value="es">Spanish (Español)</option>
+                <option value="fr">French (Français)</option>
+                <option value="pt">Portuguese (Português (Brasil))</option>
+                <option value="ru">Russian (Русский)</option>
+                <option value="tr">Turkish (Türkçe)</option>
+                <option value="de">German (Deutsch)</option>
+                <option value="vi">Vietnamese (Tiếng Việt)</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label id="ai-agent-label" class="field-label" for="ai-agent-select">Execution Agent</label>
+              <select id="ai-agent-select" class="select-input"></select>
+            </div>
+            <div class="field-group">
+              <label id="ai-model-preset-label" class="field-label" for="ai-model-preset">Model Preset</label>
+              <select id="ai-model-preset" class="select-input"></select>
+            </div>
+            <div class="field-group">
+              <label id="ai-model-input-label" class="field-label" for="ai-model-input">Model Name (leave empty for agent default)</label>
+              <input
+                id="ai-model-input"
+                class="text-input mono"
+                type="text"
+                placeholder="e.g., sonnet, gpt-5.4-mini, deepseek-flash, gemini-4-neon-low"
+              />
+            </div>
+            <div class="field-group">
+              <label id="ai-effort-label" class="field-label" for="ai-effort-select">Reasoning Effort</label>
+              <select id="ai-effort-select" class="select-input"></select>
+            </div>
+            <div class="field-row-2">
+              <div class="field-group">
+                <label id="ai-lang-label" class="field-label" for="ai-lang-select">Commit Message Language</label>
+                <select id="ai-lang-select" class="select-input">
+                  <option value="auto">Follow Orca UI language (auto)</option>
+                  <option value="en">English</option>
+                  <option value="zh">Chinese Simplified (中文（简体）)</option>
+                  <option value="zh-Hant">Chinese Traditional (繁體中文（台灣）)</option>
+                  <option value="ko">Korean (한국어)</option>
+                  <option value="ja">Japanese (日本語)</option>
+                  <option value="es">Spanish (Español)</option>
+                  <option value="fr">French (Français)</option>
+                  <option value="pt">Portuguese (Português (Brasil))</option>
+                  <option value="ru">Russian (Русский)</option>
+                  <option value="tr">Turkish (Türkçe)</option>
+                  <option value="de">German (Deutsch)</option>
+                  <option value="vi">Vietnamese (Tiếng Việt)</option>
+                </select>
+              </div>
+              <div class="field-group">
+                <label id="ai-style-label" class="field-label" for="ai-style-select">Commit Style</label>
+                <select id="ai-style-select" class="select-input">
+                  <option value="conventional">Conventional Commits</option>
+                  <option value="concise">Concise single line</option>
+                  <option value="detailed">Detailed multi-line</option>
+                </select>
+              </div>
+            </div>
+            <div class="field-group">
+              <label id="ai-extra-label" class="field-label" for="ai-extra-input">Extra Instructions (optional)</label>
+              <textarea
+                id="ai-extra-input"
+                class="commit-input"
+                rows="2"
+                placeholder="e.g., Keep the subject line under 72 characters and explain why..."
+              ></textarea>
+            </div>
+            <p id="ai-error" class="field-error hidden"></p>
+          </div>
+          <div class="dialog-footer">
+            <button id="ai-refresh-models" class="btn btn-ghost btn-sm">Reload List</button>
+            <button id="ai-cancel" class="btn btn-ghost btn-sm">Cancel</button>
+            <button id="ai-save" class="btn btn-primary btn-sm">Save Settings</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="diff-overlay" class="overlay overlay-full hidden" role="dialog" aria-modal="true">
+        <div class="diff-shell">
+          <div class="diff-header">
+            <div class="diff-title-wrap">
+              <div id="diff-title" class="diff-title"></div>
+              <div id="diff-subtitle" class="diff-subtitle"></div>
+            </div>
+            <div class="diff-actions" id="diff-actions"></div>
+          </div>
+          <div id="diff-content" class="diff-content"></div>
+        </div>
+      </div>
+
+      <div id="mr-overlay" class="overlay overlay-full hidden" role="dialog" aria-modal="true">
+        <div class="diff-shell" id="mr-overlay-shell"></div>
+      </div>
+
+      <div id="hosts-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="hosts-modal-title">
+        <div class="dialog dialog-tall">
+          <div class="dialog-header">
+            <h2 id="hosts-modal-title" class="dialog-title">GitLab / GitHub Host Authentication</h2>
+            <button id="hosts-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
+          </div>
+          <div id="hosts-modal-body" class="dialog-body dialog-scroll"></div>
+          <div class="dialog-footer">
+            <button id="hosts-refresh" class="btn btn-ghost btn-sm">Refresh</button>
+            <button id="hosts-done" class="btn btn-primary btn-sm">Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="./app.js"></script>
+  </body>
+</html>
