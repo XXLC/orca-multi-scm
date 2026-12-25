@@ -16,6 +16,7 @@ All settings are stored under **Settings -> Plugins -> Multi SCM** in Orca and c
 | `uiLanguage` | enum (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Panel display language. Follows Orca's active UI locale by default (`auto`), or select any supported language explicitly. |
 | `commitAgent` | enum (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) | `auto` | CLI agent invoked to generate commit message suggestions. |
 | `commitModel` | string | `""` | Model identifier passed to the selected agent. Leave empty to use the agent's default model. |
+| `commitEffort` | string | `""` | Reasoning effort level dynamically discovered from Orca's catalog and installed providers (`claude --effort`, `codex -c model_reasoning_effort=...`, `agy --effort`, `opencode --variant`). Accepts any Orca-valid effort identifier (`/^[a-z][a-z0-9-]{0,31}$/`); empty uses the agent/model default. |
 | `commitLanguage` | enum (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Output language for AI-generated commit messages. Follows Orca's active locale / panel language by default (`auto`), or select any language explicitly. |
 | `commitStyle` | enum (`conventional`, `concise`, `detailed`) | `conventional` | Format of AI-generated commit messages (Conventional Commits, single-line concise, or title with bullet list). |
 | `commitExtraPrompt` | string (max 1000 chars) | `""` | Optional extra instructions appended to the AI prompt (for example, team commit rules). |

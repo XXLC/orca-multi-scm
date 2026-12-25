@@ -1,9 +1,11 @@
 import * as path from 'node:path'
 import type { OrcaWorkerApi } from 'orca/worker'
 import {
+  AGENT_EFFORT_LEVEL_RE,
   detectAvailableAgents,
   generateCommitMessage,
   VALID_COMMIT_LANGUAGES,
+  validateEffortLevel,
   validateModelName
 } from './commit-ai.ts'
 import {
@@ -42,6 +44,7 @@ import type {
   ActionFeedback,
   CommitAgentId,
   CommitAiConfig,
+  CommitEffort,
   CommitLanguage,
   CommitStyle,
   RepoSnapshot,
@@ -76,6 +79,7 @@ const DEFAULT_SETTINGS: ScmSettings = {
   uiLanguage: 'auto',
   commitAgent: 'auto',
   commitModel: '',
+  commitEffort: '',
   commitLanguage: 'auto',
   commitStyle: 'conventional',
   commitExtraPrompt: ''
@@ -98,6 +102,8 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
     const uiLanguage: CommitLanguage = VALID_LANGUAGES.has(rawUiLang) ? rawUiLang : 'auto'
     const rawAgent = typeof raw.commitAgent === 'string' ? (raw.commitAgent as CommitAgentId) : 'auto'
     const commitAgent: CommitAgentId = VALID_AGENTS.has(rawAgent) ? rawAgent : 'auto'
+    const rawEffort = typeof raw.commitEffort === 'string' ? raw.commitEffort.trim().toLowerCase() : ''
+    const commitEffort: CommitEffort = AGENT_EFFORT_LEVEL_RE.test(rawEffort) ? rawEffort : ''
     const rawLang = typeof raw.commitLanguage === 'string' ? (raw.commitLanguage as CommitLanguage) : 'auto'
     const commitLanguage: CommitLanguage = VALID_LANGUAGES.has(rawLang) ? rawLang : 'auto'
     const commitStyle: CommitStyle =
@@ -114,6 +120,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
       uiLanguage,
       commitAgent,
       commitModel: typeof raw.commitModel === 'string' ? raw.commitModel : '',
+      commitEffort,
       commitLanguage,
       commitStyle,
       commitExtraPrompt: typeof raw.commitExtraPrompt === 'string' ? raw.commitExtraPrompt : ''
@@ -128,6 +135,7 @@ function extractAiConfig(settings: ScmSettings): CommitAiConfig {
     uiLanguage: settings.uiLanguage,
     agent: settings.commitAgent,
     model: settings.commitModel,
+    effort: settings.commitEffort,
     language: settings.commitLanguage,
     style: settings.commitStyle,
     extraPrompt: settings.commitExtraPrompt
@@ -664,6 +672,10 @@ export default function activate(orca: OrcaWorkerApi): void {
       const validated = validateModelName(input.model)
       await orca.settings.set('commitModel', validated)
     }
+    if (input.effort !== undefined) {
+      const validatedEffort = validateEffortLevel(input.effort)
+      await orca.settings.set('commitEffort', validatedEffort)
+    }
     if (input.language !== undefined && VALID_LANGUAGES.has(input.language)) {
       await orca.settings.set('commitLanguage', input.language)
     }
@@ -684,6 +696,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     const settings = await readSettings(orca)
     const agent = input.agent && VALID_AGENTS.has(input.agent) ? input.agent : settings.commitAgent
     const model = input.model !== undefined ? input.model : settings.commitModel
+    const effort = input.effort !== undefined ? validateEffortLevel(input.effort) : settings.commitEffort
     const language =
       input.language && VALID_LANGUAGES.has(input.language) ? input.language : settings.commitLanguage
     const style = input.style ?? settings.commitStyle
@@ -692,6 +705,7 @@ export default function activate(orca: OrcaWorkerApi): void {
     return generateCommitMessage({
       agent,
       model,
+      effort,
       context,
       language,
       clientLocale: input.clientLocale,

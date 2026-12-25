@@ -75,10 +75,24 @@ export type CommitLanguage =
 
 export type CommitStyle = 'conventional' | 'concise' | 'detailed'
 
+export type CommitEffort = string
+
+export type EffortOption = {
+  id: string
+  label: string
+}
+
+export type ModelOption = {
+  id: string
+  label: string
+  efforts?: EffortOption[]
+}
+
 export type CommitAiConfig = {
   uiLanguage: CommitLanguage
   agent: CommitAgentId
   model: string
+  effort: CommitEffort
   language: CommitLanguage
   style: CommitStyle
   extraPrompt: string
@@ -88,7 +102,8 @@ export type AgentOption = {
   id: Exclude<CommitAgentId, 'auto'>
   label: string
   available: boolean
-  suggestedModels: { id: string; label: string }[]
+  suggestedModels: ModelOption[]
+  supportedEfforts: EffortOption[]
 }
 
 export type CommitAiInfo = {
@@ -100,6 +115,7 @@ export type CommitSuggestionResult = {
   message: string
   agentUsed: string
   modelUsed: string
+  effortUsed: string | null
   scope: 'staged' | 'working'
   fileCount: number
 }
@@ -113,6 +129,7 @@ export type ScmSettings = {
   uiLanguage: CommitLanguage
   commitAgent: CommitAgentId
   commitModel: string
+  commitEffort: CommitEffort
   commitLanguage: CommitLanguage
   commitStyle: CommitStyle
   commitExtraPrompt: string
@@ -266,6 +283,7 @@ declare module 'orca' {
         repoPath: string
         agent?: CommitAgentId
         model?: string
+        effort?: CommitEffort
         language?: CommitLanguage
         clientLocale?: string
         style?: CommitStyle

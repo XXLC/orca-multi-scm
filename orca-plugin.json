@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "multi-scm",
   "name": "Multi SCM",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "VS Code-style multi-repository Git Source Control panel for Orca (GitLab, GitHub, Bitbucket, Azure DevOps, Git) with AI commit message suggestions.",
   "license": "MIT",
   "author": {
@@ -179,6 +179,15 @@
         "type": "string",
         "default": "",
         "placeholder": "e.g., sonnet, gpt-5.4-mini, deepseek-flash, gemini-4-neon-low"
+      },
+      {
+        "key": "commitEffort",
+        "title": "AI Reasoning Effort",
+        "description": "Reasoning effort level for the selected model (dynamically discovered from Orca and installed providers; leave empty for default).",
+        "type": "string",
+        "default": "",
+        "maxLength": 32,
+        "placeholder": "e.g., low, medium, high, xhigh, max, ultra"
       },
       {
         "key": "commitLanguage",

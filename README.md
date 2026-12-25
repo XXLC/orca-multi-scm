@@ -20,7 +20,7 @@ Orca's built-in Source Control sidebar targets a single Git repository per works
   - **Branches** tab with real-time branch search (filter by branch name, remote, commit hash, or subject), switch local/remote branches, create new branches, and delete local branches.
   - **Stash** tab to save, pop, apply, and drop stashes.
   - **History** tab to browse recent commits, inspect full commit file lists and diffs, and open commits on the web.
-- **AI commit message suggestions**: Generate commit messages directly from staged (or working-tree) diffs using your preferred CLI agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) and model, with configurable language (`auto` following Orca UI locale, all 11 built-in Orca languages, and Vietnamese), style (`conventional`, `concise`, `detailed`), and custom instructions.
+- **AI commit message suggestions**: Generate commit messages directly from staged (or working-tree) diffs using your preferred CLI agent (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model, and Orca-aligned reasoning effort (`none`, `low`, `medium`, `high`, `xhigh`, `max`), with configurable language (`auto` following Orca UI locale, all 11 built-in Orca languages, and Vietnamese), style (`conventional`, `concise`, `detailed`), and custom instructions.
 - **Automatic Orca language sync with manual override**: Both the panel display language (`uiLanguage`) and AI commit message language (`commitLanguage`) automatically follow Orca's active UI language by default across all 11 built-in Orca locales (`en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`) plus Vietnamese (`vi`), while letting you override either setting independently at any time.
 - **Workspace filtering and status bar**: Filter repositories by platform (`All`, `GitLab`, `GitHub`, `Other`), toggle changed-only repositories, search by repo/branch/file path, and monitor total changes in Orca's status bar.
 
@@ -35,7 +35,7 @@ Orca's built-in Source Control sidebar targets a single Git repository per works
 ### Option 2: Install via Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.3.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.4.0 --json
 ```
 
 Orca will display the exact execution profile, capabilities, and an `--approve <fingerprint>` command. Review the requested permissions and re-run with the provided `--approve` flag to enable the plugin.

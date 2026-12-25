@@ -68,6 +68,8 @@ const el = {
   aiModelPreset: document.getElementById('ai-model-preset'),
   aiModelInputLabel: document.getElementById('ai-model-input-label'),
   aiModelInput: document.getElementById('ai-model-input'),
+  aiEffortLabel: document.getElementById('ai-effort-label'),
+  aiEffortSelect: document.getElementById('ai-effort-select'),
   aiLangLabel: document.getElementById('ai-lang-label'),
   aiLangSelect: document.getElementById('ai-lang-select'),
   aiStyleLabel: document.getElementById('ai-style-label'),
@@ -155,6 +157,7 @@ function applyStaticTranslations() {
   el.aiAgentLabel.textContent = tr('aiAgentLabel')
   el.aiModelPresetLabel.textContent = tr('aiModelPresetLabel')
   el.aiModelInputLabel.textContent = tr('aiModelInputLabel')
+  el.aiEffortLabel.textContent = tr('aiEffortLabel')
   el.aiLangLabel.textContent = tr('aiCommitLangLabel')
   el.aiStyleLabel.textContent = tr('aiStyleLabel')
   el.aiExtraLabel.textContent = tr('aiExtraLabel')
@@ -1305,7 +1308,82 @@ function getActiveAiSummary() {
   const wsSettings = state.workspaceState?.settings
   const agent = cfg?.agent || wsSettings?.commitAgent || 'auto'
   const model = cfg?.model ?? wsSettings?.commitModel ?? ''
-  return model ? `${agent} / ${model}` : `${agent} / ${tr('defaultLabel')}`
+  const effort = cfg?.effort ?? wsSettings?.commitEffort ?? ''
+  const base = model ? `${agent} / ${model}` : `${agent} / ${tr('defaultLabel')}`
+  return effort ? `${base} (${effort})` : base
+}
+
+function effortLabel(option) {
+  const id = typeof option === 'string' ? option : option.id
+  const fallbackLabel = typeof option === 'string' ? option : option.label || option.id
+  switch (id) {
+    case 'none':
+      return tr('effortNone')
+    case 'low':
+      return tr('effortLow')
+    case 'medium':
+      return tr('effortMedium')
+    case 'high':
+      return tr('effortHigh')
+    case 'xhigh':
+      return tr('effortXhigh')
+    case 'max':
+      return tr('effortMax')
+    default:
+      return fallbackLabel || tr('effortDefault')
+  }
+}
+
+function populateAiEffortOptions(agentId, modelId, currentEffort) {
+  el.aiEffortSelect.innerHTML = ''
+  const agents = state.aiInfo?.agents || []
+  const targetAgent =
+    agentId === 'auto'
+      ? agents.find((a) => a.available) || agents[0]
+      : agents.find((a) => a.id === agentId)
+
+  const selectedModel = (targetAgent?.suggestedModels || []).find((m) => m.id === modelId)
+  const modelEfforts = Array.isArray(selectedModel?.efforts) && selectedModel.efforts.length > 0
+    ? selectedModel.efforts
+    : null
+
+  const supported = modelEfforts || targetAgent?.supportedEfforts || []
+
+  if (supported.length === 0) {
+    const opt = document.createElement('option')
+    opt.value = ''
+    opt.textContent = tr('effortUnsupported')
+    el.aiEffortSelect.appendChild(opt)
+    el.aiEffortSelect.value = ''
+    el.aiEffortSelect.disabled = true
+    return
+  }
+
+  el.aiEffortSelect.disabled = false
+  const defOpt = document.createElement('option')
+  defOpt.value = ''
+  defOpt.textContent = tr('effortDefault')
+  el.aiEffortSelect.appendChild(defOpt)
+
+  const seen = new Set()
+  for (const level of supported) {
+    const id = typeof level === 'string' ? level : level.id
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const opt = document.createElement('option')
+    opt.value = id
+    opt.textContent = effortLabel(level)
+    el.aiEffortSelect.appendChild(opt)
+  }
+
+  if (currentEffort && !seen.has(currentEffort)) {
+    const customOpt = document.createElement('option')
+    customOpt.value = currentEffort
+    customOpt.textContent = currentEffort
+    el.aiEffortSelect.appendChild(customOpt)
+  }
+
+  el.aiEffortSelect.value = currentEffort || ''
 }
 
 async function loadAiInfo(refreshModels = false) {
@@ -1354,6 +1432,7 @@ function populateAiModalFields() {
     uiLanguage: state.workspaceState?.settings?.uiLanguage || 'auto',
     agent: state.workspaceState?.settings?.commitAgent || 'auto',
     model: state.workspaceState?.settings?.commitModel || '',
+    effort: state.workspaceState?.settings?.commitEffort || '',
     language: state.workspaceState?.settings?.commitLanguage || 'auto',
     style: state.workspaceState?.settings?.commitStyle || 'conventional',
     extraPrompt: state.workspaceState?.settings?.commitExtraPrompt || ''
@@ -1377,6 +1456,7 @@ function populateAiModalFields() {
   el.aiAgentSelect.value = cfg.agent
   el.aiModelInput.value = cfg.model || ''
   populateAiModelPresets(cfg.agent, cfg.model || '')
+  populateAiEffortOptions(cfg.agent, cfg.model || '', cfg.effort || '')
   el.aiLangSelect.value = cfg.language || 'auto'
   el.aiStyleSelect.value = cfg.style || 'conventional'
   el.aiExtraInput.value = cfg.extraPrompt || ''
@@ -1404,6 +1484,7 @@ async function saveAiConfig() {
       uiLanguage: el.aiUiLangSelect.value,
       agent: el.aiAgentSelect.value,
       model: el.aiModelInput.value.trim(),
+      effort: el.aiEffortSelect.disabled ? '' : el.aiEffortSelect.value,
       language: el.aiLangSelect.value,
       style: el.aiStyleSelect.value,
       extraPrompt: el.aiExtraInput.value
@@ -1412,6 +1493,7 @@ async function saveAiConfig() {
       state.workspaceState.settings.uiLanguage = state.aiInfo.config.uiLanguage
       state.workspaceState.settings.commitAgent = state.aiInfo.config.agent
       state.workspaceState.settings.commitModel = state.aiInfo.config.model
+      state.workspaceState.settings.commitEffort = state.aiInfo.config.effort
       state.workspaceState.settings.commitLanguage = state.aiInfo.config.language
       state.workspaceState.settings.commitStyle = state.aiInfo.config.style
       state.workspaceState.settings.commitExtraPrompt = state.aiInfo.config.extraPrompt
@@ -1442,11 +1524,12 @@ async function suggestCommitForRepo(repo) {
     state.uiState.drafts[repo.id] = res.message
     scheduleSaveUiState()
     const scopeText = res.scope === 'staged' ? tr('scopeStaged') : tr('scopeWorking')
+    const modelDisplay = res.effortUsed ? `${res.modelUsed}, ${res.effortUsed}` : res.modelUsed
     showToast(
       tr('aiDoneToast', {
         repo: repo.name,
         agent: res.agentUsed,
-        model: res.modelUsed,
+        model: modelDisplay,
         count: res.fileCount,
         scope: scopeText
       }),
@@ -1485,16 +1568,19 @@ function initStaticControls() {
   })
   el.aiAgentSelect.addEventListener('change', () => {
     populateAiModelPresets(el.aiAgentSelect.value, el.aiModelInput.value.trim())
+    populateAiEffortOptions(el.aiAgentSelect.value, el.aiModelInput.value.trim(), el.aiEffortSelect.value)
   })
   el.aiModelPreset.addEventListener('change', () => {
     if (el.aiModelPreset.value !== '__custom__') {
       el.aiModelInput.value = el.aiModelPreset.value
+      populateAiEffortOptions(el.aiAgentSelect.value, el.aiModelInput.value.trim(), el.aiEffortSelect.value)
     } else {
       el.aiModelInput.focus()
     }
   })
   el.aiModelInput.addEventListener('input', () => {
     populateAiModelPresets(el.aiAgentSelect.value, el.aiModelInput.value.trim())
+    populateAiEffortOptions(el.aiAgentSelect.value, el.aiModelInput.value.trim(), el.aiEffortSelect.value)
   })
 
   el.btnRefresh.addEventListener('click', () => void loadWorkspaceState(true))

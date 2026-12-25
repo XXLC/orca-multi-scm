@@ -16,6 +16,7 @@ Toàn bộ cài đặt nằm trong mục **Settings -> Plugins -> Multi SCM** c�
 | `uiLanguage` | lựa chọn (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Ngôn ngữ hiển thị của panel Multi SCM. Mặc định tự động theo ngôn ngữ giao diện Orca (`auto`), hoặc tự chọn ngôn ngữ bất kỳ. |
 | `commitAgent` | lựa chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) | `auto` | CLI agent dùng để gợi ý nội dung commit. |
 | `commitModel` | chuỗi | `""` | Tên model truyền cho agent; để trống để dùng model mặc định của agent. |
+| `commitEffort` | chuỗi | `""` | Mức suy luận (reasoning effort) tự động nạp động từ danh mục Orca và từng provider cài trên máy (`claude --effort`, `codex -c model_reasoning_effort=...`, `agy --effort`, `opencode --variant`). Chấp nhận mọi mã effort hợp lệ của Orca (`/^[a-z][a-z0-9-]{0,31}$/`); để trống để dùng mặc định. |
 | `commitLanguage` | lựa chọn (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Ngôn ngữ đầu ra của nội dung commit do AI tạo. Mặc định tự động theo ngôn ngữ giao diện Orca (`auto`), hoặc tự chọn độc lập. |
 | `commitStyle` | lựa chọn (`conventional`, `concise`, `detailed`) | `conventional` | Định dạng nội dung commit (Conventional Commits, ngắn gọn một dòng hoặc tiêu đề kèm gạch đầu dòng). |
 | `commitExtraPrompt` | chuỗi (tối đa 1000 ký tự) | `""` | Hướng dẫn bổ sung gửi kèm cho AI (ví dụ quy ước đặt tiêu đề commit của nhóm). |

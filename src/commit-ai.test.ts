@@ -5,9 +5,14 @@ import { afterEach, assert, test } from 'orca/testing'
 import {
   buildCommitPrompt,
   parseAgyModelsOutput,
+  parseClaudeLiveModelsOutput,
+  parseCodexModelsCache,
+  parseCodewhaleModelsOutput,
+  resolveEffortForAgent,
   resolveEffectiveLanguage,
   sanitizeCommitMessage,
   VALID_COMMIT_LANGUAGES,
+  validateEffortLevel,
   validateModelName
 } from './commit-ai.ts'
 import { resolveUiLanguage, SUPPORTED_UI_LANGUAGES, t } from './panel/i18n.js'
@@ -121,4 +126,69 @@ test('resolveEffectiveLanguage hỗ trợ đầy đủ ngôn ngữ Orca, tiếng
   assert.equal(t('ja', 'tabBranches'), 'ブランチ')
   assert.equal(t('zh', 'tabBranches'), '分支')
   assert.equal(t('en', 'tabChanges', { count: 5 }), 'Changes (5)')
+})
+
+test('resolveEffortForAgent và bộ phân tích danh sách model/effort động từ provider', () => {
+  assert.equal(validateEffortLevel(''), '')
+  assert.equal(validateEffortLevel('  ULTRA  '), 'ultra')
+  assert.throws(() => validateEffortLevel('high; rm -rf /'))
+
+  assert.equal(resolveEffortForAgent('claude', ''), null)
+  assert.equal(resolveEffortForAgent('claude', 'low'), 'low')
+  assert.equal(resolveEffortForAgent('claude', 'max'), 'max')
+  assert.equal(resolveEffortForAgent('codex', 'ultra'), 'ultra')
+  assert.equal(resolveEffortForAgent('codex', 'persistent'), 'persistent')
+  assert.equal(resolveEffortForAgent('agy', 'none'), 'none')
+  assert.equal(resolveEffortForAgent('opencode', 'xhigh'), 'xhigh')
+  assert.equal(resolveEffortForAgent('codewhale', 'high'), null)
+  assert.equal(resolveEffortForAgent('gemini', 'high'), null)
+
+  const claudeModels = parseClaudeLiveModelsOutput(
+    JSON.stringify({
+      type: 'control_response',
+      response: {
+        subtype: 'success',
+        response: {
+          models: [
+            { value: 'default', displayName: 'Default' },
+            {
+              value: 'sonnet',
+              displayName: 'Sonnet 5.6',
+              supportsEffort: true,
+              supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max']
+            }
+          ]
+        }
+      }
+    })
+  )
+  assert.equal(claudeModels.length, 1)
+  assert.equal(claudeModels[0].id, 'sonnet')
+  assert.equal(claudeModels[0].efforts?.length, 5)
+
+  const codexModels = parseCodexModelsCache(
+    JSON.stringify({
+      models: [
+        {
+          slug: 'gpt-6.3-astra',
+          display_name: 'GPT-6.3-Astra',
+          supported_reasoning_levels: [{ effort: 'low' }, { effort: 'ultra' }, { effort: 'persistent' }]
+        }
+      ]
+    })
+  )
+  assert.equal(codexModels.length, 1)
+  assert.equal(codexModels[0].id, 'gpt-6.3-astra')
+  assert.deepEqual(
+    codexModels[0].efforts?.map((e) => e.id),
+    ['low', 'ultra', 'persistent']
+  )
+
+  const cwModels = parseCodewhaleModelsOutput(
+    'deepseek models (default: deepseek-flash)\n* deepseek-flash\n  deepseek-v4-pro\n'
+  )
+  assert.deepEqual(
+    cwModels.map((m) => m.id),
+    ['deepseek-flash', 'deepseek-v4-pro']
+  )
 })

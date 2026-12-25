@@ -166,6 +166,7 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
     uiLanguage: 'ja',
     agent: 'codex',
     model: 'gpt-5.4-mini',
+    effort: 'low',
     language: 'auto',
     style: 'conventional',
     extraPrompt: 'Viết ngắn gọn'
@@ -174,6 +175,7 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   assert.equal(savedAi.config.uiLanguage, 'ja')
   assert.equal(savedAi.config.agent, 'codex')
   assert.equal(savedAi.config.model, 'gpt-5.4-mini')
+  assert.equal(savedAi.config.effort, 'low')
   assert.equal(savedAi.config.language, 'auto')
   assert.equal(savedAi.config.style, 'conventional')
   assert.ok(savedAi.agents.some((a) => a.id === 'claude'))

@@ -20,7 +20,7 @@ Thanh Source Control mặc định của Orca chỉ phục vụ một kho Git du
   - Tab **Nhánh** có ô tìm kiếm nhánh theo thời gian thực (lọc theo tên nhánh, remote, mã commit hoặc tiêu đề commit), chuyển nhánh cục bộ/remote, tạo nhánh mới và xóa nhánh cục bộ.
   - Tab **Stash** cho phép lưu, Pop, Apply và xóa stash.
   - Tab **Lịch sử** xem danh sách commit gần đây, xem chi tiết tệp thay đổi và diff của từng commit, hoặc mở commit trên trình duyệt.
-- **Gợi ý nội dung commit bằng AI**: Sinh nội dung commit trực tiếp từ diff đã stage (hoặc thay đổi thư mục làm việc) bằng CLI agent tùy chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) và model mong muốn, hỗ trợ cấu hình ngôn ngữ (`auto` tự theo ngôn ngữ giao diện Orca, đủ 11 ngôn ngữ tích hợp của Orca và Tiếng Việt), phong cách (`conventional`, `concise`, `detailed`) và hướng dẫn bổ sung.
+- **Gợi ý nội dung commit bằng AI**: Sinh nội dung commit trực tiếp từ diff đã stage (hoặc thay đổi thư mục làm việc) bằng CLI agent tùy chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`), model và mức reasoning effort theo chuẩn Orca (`none`, `low`, `medium`, `high`, `xhigh`, `max`), hỗ trợ cấu hình ngôn ngữ (`auto` tự theo ngôn ngữ giao diện Orca, đủ 11 ngôn ngữ tích hợp của Orca và Tiếng Việt), phong cách (`conventional`, `concise`, `detailed`) và hướng dẫn bổ sung.
 - **Tự động đồng bộ ngôn ngữ theo Orca và cho phép tùy chọn riêng**: Cả ngôn ngữ hiển thị của panel (`uiLanguage`) lẫn ngôn ngữ nội dung commit AI (`commitLanguage`) mặc định tự động theo ngôn ngữ giao diện Orca trên đủ 11 ngôn ngữ tích hợp (`en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`) kèm Tiếng Việt (`vi`), đồng thời cho phép bạn chọn lại từng mục độc lập bất kỳ lúc nào.
 - **Lọc kho và thanh trạng thái**: Lọc theo nền tảng (`Tất cả`, `GitLab`, `GitHub`, `Khác`), bật/tắt chế độ chỉ hiện kho có thay đổi, tìm nhanh theo tên kho/nhánh/tệp và theo dõi tổng số thay đổi trên thanh trạng thái của Orca.
 
@@ -35,7 +35,7 @@ Thanh Source Control mặc định của Orca chỉ phục vụ một kho Git du
 ### Cách 2: Cài trực tiếp qua Orca CLI
 
 ```sh
-orca plugin install XXLC/orca-multi-scm@v1.3.0 --json
+orca plugin install XXLC/orca-multi-scm@v1.4.0 --json
 ```
 
 Orca sẽ liệt kê đầy đủ mức thực thi, các quyền yêu cầu và lệnh kèm `--approve <fingerprint>`. Kiểm tra kỹ quyền rồi chạy lại lệnh kèm cờ `--approve` để kích hoạt plugin.
