@@ -5,9 +5,12 @@ import { afterEach, assert, test } from 'orca/testing'
 import {
   buildCommitPrompt,
   parseAgyModelsOutput,
+  resolveEffectiveLanguage,
   sanitizeCommitMessage,
+  VALID_COMMIT_LANGUAGES,
   validateModelName
 } from './commit-ai.ts'
+import { resolveUiLanguage, SUPPORTED_UI_LANGUAGES, t } from './panel/i18n.js'
 import { getCommitDiffContext, runGit, stageFiles } from './git.ts'
 
 const tempDirs: string[] = []
@@ -91,4 +94,31 @@ test('getCommitDiffContext ưu tiên staged và bỏ qua nội dung lockfile l�
   assert.ok(prompt.includes('Conventional Commits'))
   assert.ok(prompt.includes('Giữ dòng đầu dưới 72 ký tự'))
   assert.ok(prompt.includes('chore: khởi tạo dự án'))
+})
+
+test('resolveEffectiveLanguage hỗ trợ đầy đủ ngôn ngữ Orca, tiếng Việt và chế độ auto theo locale', () => {
+  assert.equal(VALID_COMMIT_LANGUAGES.length, 13)
+  assert.equal(resolveEffectiveLanguage('ja').code, 'ja')
+  assert.ok(resolveEffectiveLanguage('ja').instruction.includes('Japanese'))
+  assert.equal(resolveEffectiveLanguage('zh-Hant').code, 'zh-Hant')
+  assert.equal(resolveEffectiveLanguage('auto', 'zh-TW').code, 'zh-Hant')
+  assert.equal(resolveEffectiveLanguage('auto', 'zh-CN').code, 'zh')
+  assert.equal(resolveEffectiveLanguage('auto', 'ko-KR').code, 'ko')
+  assert.equal(resolveEffectiveLanguage('auto', 'vi-VN').code, 'vi')
+  assert.equal(resolveEffectiveLanguage('auto', 'pl-PL').code, 'pl-PL')
+  assert.ok(resolveEffectiveLanguage('auto', 'pl-PL').instruction.includes('pl-PL'))
+  assert.equal(resolveEffectiveLanguage('auto', '').code, 'en')
+
+  // Panel UI i18n resolution & translations
+  assert.equal(SUPPORTED_UI_LANGUAGES.length, 12)
+  assert.equal(resolveUiLanguage('auto', 'vi-VN'), 'vi')
+  assert.equal(resolveUiLanguage('auto', 'zh-TW'), 'zh-Hant')
+  assert.equal(resolveUiLanguage('auto', 'zh-CN'), 'zh')
+  assert.equal(resolveUiLanguage('auto', 'ja-JP'), 'ja')
+  assert.equal(resolveUiLanguage('auto', 'unknown-XX'), 'en')
+  assert.equal(resolveUiLanguage('fr', 'en-US'), 'fr')
+  assert.equal(t('vi', 'tabBranches'), 'Nhánh')
+  assert.equal(t('ja', 'tabBranches'), 'ブランチ')
+  assert.equal(t('zh', 'tabBranches'), '分支')
+  assert.equal(t('en', 'tabChanges', { count: 5 }), 'Changes (5)')
 })

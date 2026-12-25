@@ -161,18 +161,20 @@ test('worker quét đa kho GitLab/GitHub, hỗ trợ stage, commit, mở tệp, 
   assert.equal(uiState.viewMode, 'tree')
   assert.equal(uiState.drafts.test, 'nháp commit')
 
-  // Đọc và lưu cấu hình AI gợi ý commit (agent và model)
+  // Đọc và lưu cấu hình AI gợi ý commit (uiLanguage, agent và model)
   const savedAi = await worker.request('scm.ai.saveConfig', {
+    uiLanguage: 'ja',
     agent: 'codex',
     model: 'gpt-5.4-mini',
-    language: 'vi',
+    language: 'auto',
     style: 'conventional',
     extraPrompt: 'Viết ngắn gọn'
   })
   assertStrictJson(savedAi, 'savedAi')
+  assert.equal(savedAi.config.uiLanguage, 'ja')
   assert.equal(savedAi.config.agent, 'codex')
   assert.equal(savedAi.config.model, 'gpt-5.4-mini')
-  assert.equal(savedAi.config.language, 'vi')
+  assert.equal(savedAi.config.language, 'auto')
   assert.equal(savedAi.config.style, 'conventional')
   assert.ok(savedAi.agents.some((a) => a.id === 'claude'))
   assert.ok(savedAi.agents.some((a) => a.id === 'codex'))

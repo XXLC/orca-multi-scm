@@ -59,14 +59,14 @@
             <button id="pin-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
           </div>
           <div class="dialog-body">
-            <label class="field-label" for="pin-path-input">Local Git repository folder path</label>
+            <label id="pin-path-label" class="field-label" for="pin-path-input">Local Git repository folder path</label>
             <input
               id="pin-path-input"
               class="text-input"
               type="text"
               placeholder="e.g., C:\Projects\my-service or /home/user/my-service"
             />
-            <p class="field-hint">
+            <p id="pin-path-hint" class="field-hint">
               Supports GitLab, GitHub, or any local Git repository outside the default scan directory.
             </p>
             <p id="pin-error" class="field-error hidden"></p>
@@ -81,20 +81,38 @@
       <div id="ai-modal" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="ai-modal-title">
         <div class="dialog">
           <div class="dialog-header">
-            <h2 id="ai-modal-title" class="dialog-title">AI Commit Settings</h2>
+            <h2 id="ai-modal-title" class="dialog-title">Settings and AI Commit</h2>
             <button id="ai-modal-close" class="icon-btn" title="Close" aria-label="Close"></button>
           </div>
           <div class="dialog-body">
             <div class="field-group">
-              <label class="field-label" for="ai-agent-select">Execution Agent</label>
+              <label id="ai-ui-lang-label" class="field-label" for="ai-ui-lang-select">Panel Display Language</label>
+              <select id="ai-ui-lang-select" class="select-input">
+                <option value="auto">Follow Orca UI language (auto)</option>
+                <option value="en">English</option>
+                <option value="zh">Chinese Simplified (中文（简体）)</option>
+                <option value="zh-Hant">Chinese Traditional (繁體中文（台灣）)</option>
+                <option value="ko">Korean (한국어)</option>
+                <option value="ja">Japanese (日本語)</option>
+                <option value="es">Spanish (Español)</option>
+                <option value="fr">French (Français)</option>
+                <option value="pt">Portuguese (Português (Brasil))</option>
+                <option value="ru">Russian (Русский)</option>
+                <option value="tr">Turkish (Türkçe)</option>
+                <option value="de">German (Deutsch)</option>
+                <option value="vi">Vietnamese (Tiếng Việt)</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label id="ai-agent-label" class="field-label" for="ai-agent-select">Execution Agent</label>
               <select id="ai-agent-select" class="select-input"></select>
             </div>
             <div class="field-group">
-              <label class="field-label" for="ai-model-preset">Model Preset</label>
+              <label id="ai-model-preset-label" class="field-label" for="ai-model-preset">Model Preset</label>
               <select id="ai-model-preset" class="select-input"></select>
             </div>
             <div class="field-group">
-              <label class="field-label" for="ai-model-input">Model Name (leave empty for agent default)</label>
+              <label id="ai-model-input-label" class="field-label" for="ai-model-input">Model Name (leave empty for agent default)</label>
               <input
                 id="ai-model-input"
                 class="text-input mono"
@@ -104,14 +122,25 @@
             </div>
             <div class="field-row-2">
               <div class="field-group">
-                <label class="field-label" for="ai-lang-select">Language</label>
+                <label id="ai-lang-label" class="field-label" for="ai-lang-select">Commit Message Language</label>
                 <select id="ai-lang-select" class="select-input">
+                  <option value="auto">Follow Orca UI language (auto)</option>
                   <option value="en">English</option>
+                  <option value="zh">Chinese Simplified (中文（简体）)</option>
+                  <option value="zh-Hant">Chinese Traditional (繁體中文（台灣）)</option>
+                  <option value="ko">Korean (한국어)</option>
+                  <option value="ja">Japanese (日本語)</option>
+                  <option value="es">Spanish (Español)</option>
+                  <option value="fr">French (Français)</option>
+                  <option value="pt">Portuguese (Português (Brasil))</option>
+                  <option value="ru">Russian (Русский)</option>
+                  <option value="tr">Turkish (Türkçe)</option>
+                  <option value="de">German (Deutsch)</option>
                   <option value="vi">Vietnamese (Tiếng Việt)</option>
                 </select>
               </div>
               <div class="field-group">
-                <label class="field-label" for="ai-style-select">Style</label>
+                <label id="ai-style-label" class="field-label" for="ai-style-select">Commit Style</label>
                 <select id="ai-style-select" class="select-input">
                   <option value="conventional">Conventional Commits</option>
                   <option value="concise">Concise single line</option>
@@ -120,7 +149,7 @@
               </div>
             </div>
             <div class="field-group">
-              <label class="field-label" for="ai-extra-input">Extra Instructions (optional)</label>
+              <label id="ai-extra-label" class="field-label" for="ai-extra-input">Extra Instructions (optional)</label>
               <textarea
                 id="ai-extra-input"
                 class="commit-input"

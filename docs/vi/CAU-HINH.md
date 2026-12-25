@@ -13,9 +13,10 @@ Toàn bộ cài đặt nằm trong mục **Settings -> Plugins -> Multi SCM** c�
 | `autoRefreshSeconds` | số nguyên (`0..300`) | `0` | Chu kỳ tự động làm mới trạng thái Git theo giây (`0` là tắt). |
 | `showCleanRepos` | đúng/sai | `true` | Có hiển thị các kho Git chưa có thay đổi trong danh sách hay không. |
 | `defaultViewMode` | lựa chọn (`list`, `tree`) | `list` | Chế độ hiển thị tệp thay đổi mặc định (danh sách phẳng hoặc cây thư mục). |
+| `uiLanguage` | lựa chọn (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Ngôn ngữ hiển thị của panel Multi SCM. Mặc định tự động theo ngôn ngữ giao diện Orca (`auto`), hoặc tự chọn ngôn ngữ bất kỳ. |
 | `commitAgent` | lựa chọn (`auto`, `claude`, `codex`, `agy`, `codewhale`, `gemini`, `opencode`) | `auto` | CLI agent dùng để gợi ý nội dung commit. |
 | `commitModel` | chuỗi | `""` | Tên model truyền cho agent; để trống để dùng model mặc định của agent. |
-| `commitLanguage` | lựa chọn (`en`, `vi`) | `en` | Ngôn ngữ đầu ra của nội dung commit do AI tạo. |
+| `commitLanguage` | lựa chọn (`auto`, `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`) | `auto` | Ngôn ngữ đầu ra của nội dung commit do AI tạo. Mặc định tự động theo ngôn ngữ giao diện Orca (`auto`), hoặc tự chọn độc lập. |
 | `commitStyle` | lựa chọn (`conventional`, `concise`, `detailed`) | `conventional` | Định dạng nội dung commit (Conventional Commits, ngắn gọn một dòng hoặc tiêu đề kèm gạch đầu dòng). |
 | `commitExtraPrompt` | chuỗi (tối đa 1000 ký tự) | `""` | Hướng dẫn bổ sung gửi kèm cho AI (ví dụ quy ước đặt tiêu đề commit của nhóm). |
 

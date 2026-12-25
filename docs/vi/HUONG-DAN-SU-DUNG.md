@@ -62,5 +62,5 @@ Multi SCM có thể tự soạn nội dung commit dựa trên diff thực tế b
    - `auto`: Tự động chọn CLI agent đầu tiên tìm thấy trong `PATH`.
    - `claude` (Claude Code), `codex` (Codex), `agy` (Antigravity), `codewhale` (CodeWhale / DeepSeek), `gemini` (Gemini CLI) hoặc `opencode` (OpenCode).
 3. Chọn **Model** từ danh sách gợi ý (riêng `agy` sẽ tự truy vấn `agy models` để nạp danh sách model hiện có trên máy), để trống nếu muốn dùng model mặc định của agent, hoặc nhập trực tiếp tên model tùy chỉnh.
-4. Chọn **Ngôn ngữ** (`Tiếng Việt có dấu` hoặc `English`), **Phong cách** (`Conventional Commits`, `Ngắn gọn 1 dòng`, `Chi tiết nhiều dòng`) và **Hướng dẫn bổ sung** (nếu cần), rồi bấm **Lưu cấu hình**.
+4. Chọn **Ngôn ngữ** (`auto` để theo ngôn ngữ giao diện đang dùng của Orca, hoặc chọn trực tiếp `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`), **Phong cách** (`Conventional Commits`, `Concise single line`, `Detailed multi-line`) và **Hướng dẫn bổ sung** (nếu cần), rồi bấm **Save Settings**.
 5. Trong kho đang có thay đổi, bấm **Gợi ý AI**. Plugin ưu tiên đọc diff các tệp đã stage (nếu chưa stage sẽ đọc thay đổi thư mục làm việc), bỏ qua nội dung các tệp lockfile lớn, kèm theo 5 commit gần nhất để khớp phong cách dự án và điền kết quả vào ô commit để bạn rà soát trước khi commit.

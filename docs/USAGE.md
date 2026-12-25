@@ -62,5 +62,5 @@ Multi SCM can draft a commit message from your current diff using a local CLI ag
    - `auto`: Picks the first installed CLI found in `PATH`.
    - `claude` (Claude Code), `codex` (Codex), `agy` (Antigravity), `codewhale` (CodeWhale / DeepSeek), `gemini` (Gemini CLI), or `opencode` (OpenCode).
 3. Choose a **Model** from the preset dropdown (for `agy`, Multi SCM dynamically queries `agy models` to show your currently available models), leave empty to use the agent's default model, or type any custom model ID.
-4. Choose **Language** (`vi` or `en`), **Style** (`conventional`, `concise`, or `detailed`), and optional **Extra Instructions**, then click **Save**.
+4. Choose **Language** (`auto` to follow Orca's active UI locale, or explicitly select `en`, `zh`, `zh-Hant`, `ko`, `ja`, `es`, `fr`, `pt`, `ru`, `tr`, `de`, `vi`), **Style** (`conventional`, `concise`, or `detailed`), and optional **Extra Instructions**, then click **Save Settings**.
 5. Inside a repository card with changes, click **AI Suggest**. Multi SCM prioritizes staged changes (falling back to working-tree changes if nothing is staged), skips large lockfile diffs, includes the last 5 commit subjects to match repository conventions, and writes the suggestion into the commit box for your review.

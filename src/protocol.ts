@@ -58,11 +58,25 @@ export type WorkspaceInfo = {
 
 export type CommitAgentId = 'auto' | 'claude' | 'codex' | 'agy' | 'codewhale' | 'gemini' | 'opencode'
 
-export type CommitLanguage = 'vi' | 'en'
+export type CommitLanguage =
+  | 'auto'
+  | 'en'
+  | 'zh'
+  | 'zh-Hant'
+  | 'ko'
+  | 'ja'
+  | 'es'
+  | 'fr'
+  | 'pt'
+  | 'ru'
+  | 'tr'
+  | 'de'
+  | 'vi'
 
 export type CommitStyle = 'conventional' | 'concise' | 'detailed'
 
 export type CommitAiConfig = {
+  uiLanguage: CommitLanguage
   agent: CommitAgentId
   model: string
   language: CommitLanguage
@@ -96,6 +110,7 @@ export type ScmSettings = {
   autoRefreshSeconds: number
   showCleanRepos: boolean
   defaultViewMode: 'list' | 'tree'
+  uiLanguage: CommitLanguage
   commitAgent: CommitAgentId
   commitModel: string
   commitLanguage: CommitLanguage
@@ -252,6 +267,7 @@ declare module 'orca' {
         agent?: CommitAgentId
         model?: string
         language?: CommitLanguage
+        clientLocale?: string
         style?: CommitStyle
       }
       output: CommitSuggestionResult

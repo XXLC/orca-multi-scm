@@ -3,6 +3,7 @@ import type { OrcaWorkerApi } from 'orca/worker'
 import {
   detectAvailableAgents,
   generateCommitMessage,
+  VALID_COMMIT_LANGUAGES,
   validateModelName
 } from './commit-ai.ts'
 import {
@@ -63,6 +64,8 @@ const VALID_AGENTS = new Set<CommitAgentId>([
   'opencode'
 ])
 
+const VALID_LANGUAGES = new Set<CommitLanguage>(VALID_COMMIT_LANGUAGES)
+
 const DEFAULT_SETTINGS: ScmSettings = {
   scanDepth: 3,
   ignoredDirs:
@@ -70,9 +73,10 @@ const DEFAULT_SETTINGS: ScmSettings = {
   autoRefreshSeconds: 0,
   showCleanRepos: true,
   defaultViewMode: 'list',
+  uiLanguage: 'auto',
   commitAgent: 'auto',
   commitModel: '',
-  commitLanguage: 'en',
+  commitLanguage: 'auto',
   commitStyle: 'conventional',
   commitExtraPrompt: ''
 }
@@ -90,9 +94,12 @@ function clearRefreshTimer(): void {
 async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
   try {
     const raw = await orca.settings.get()
+    const rawUiLang = typeof raw.uiLanguage === 'string' ? (raw.uiLanguage as CommitLanguage) : 'auto'
+    const uiLanguage: CommitLanguage = VALID_LANGUAGES.has(rawUiLang) ? rawUiLang : 'auto'
     const rawAgent = typeof raw.commitAgent === 'string' ? (raw.commitAgent as CommitAgentId) : 'auto'
     const commitAgent: CommitAgentId = VALID_AGENTS.has(rawAgent) ? rawAgent : 'auto'
-    const commitLanguage: CommitLanguage = raw.commitLanguage === 'vi' ? 'vi' : 'en'
+    const rawLang = typeof raw.commitLanguage === 'string' ? (raw.commitLanguage as CommitLanguage) : 'auto'
+    const commitLanguage: CommitLanguage = VALID_LANGUAGES.has(rawLang) ? rawLang : 'auto'
     const commitStyle: CommitStyle =
       raw.commitStyle === 'concise' || raw.commitStyle === 'detailed' ? raw.commitStyle : 'conventional'
     return {
@@ -104,6 +111,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
           : DEFAULT_SETTINGS.autoRefreshSeconds,
       showCleanRepos: typeof raw.showCleanRepos === 'boolean' ? raw.showCleanRepos : DEFAULT_SETTINGS.showCleanRepos,
       defaultViewMode: raw.defaultViewMode === 'tree' ? 'tree' : 'list',
+      uiLanguage,
       commitAgent,
       commitModel: typeof raw.commitModel === 'string' ? raw.commitModel : '',
       commitLanguage,
@@ -117,6 +125,7 @@ async function readSettings(orca: OrcaWorkerApi): Promise<ScmSettings> {
 
 function extractAiConfig(settings: ScmSettings): CommitAiConfig {
   return {
+    uiLanguage: settings.uiLanguage,
     agent: settings.commitAgent,
     model: settings.commitModel,
     language: settings.commitLanguage,
@@ -645,6 +654,9 @@ export default function activate(orca: OrcaWorkerApi): void {
   })
 
   handle('scm.ai.saveConfig', async (input) => {
+    if (input.uiLanguage !== undefined && VALID_LANGUAGES.has(input.uiLanguage)) {
+      await orca.settings.set('uiLanguage', input.uiLanguage)
+    }
     if (input.agent !== undefined && VALID_AGENTS.has(input.agent)) {
       await orca.settings.set('commitAgent', input.agent)
     }
@@ -652,7 +664,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       const validated = validateModelName(input.model)
       await orca.settings.set('commitModel', validated)
     }
-    if (input.language === 'vi' || input.language === 'en') {
+    if (input.language !== undefined && VALID_LANGUAGES.has(input.language)) {
       await orca.settings.set('commitLanguage', input.language)
     }
     if (input.style === 'conventional' || input.style === 'concise' || input.style === 'detailed') {
@@ -672,7 +684,8 @@ export default function activate(orca: OrcaWorkerApi): void {
     const settings = await readSettings(orca)
     const agent = input.agent && VALID_AGENTS.has(input.agent) ? input.agent : settings.commitAgent
     const model = input.model !== undefined ? input.model : settings.commitModel
-    const language = input.language ?? settings.commitLanguage
+    const language =
+      input.language && VALID_LANGUAGES.has(input.language) ? input.language : settings.commitLanguage
     const style = input.style ?? settings.commitStyle
 
     const context = await getCommitDiffContext(input.repoPath)
@@ -681,6 +694,7 @@ export default function activate(orca: OrcaWorkerApi): void {
       model,
       context,
       language,
+      clientLocale: input.clientLocale,
       style,
       extraPrompt: settings.commitExtraPrompt,
       cwd: input.repoPath

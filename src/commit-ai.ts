@@ -280,34 +280,87 @@ export async function detectAvailableAgents(options?: {
   return list
 }
 
+export const VALID_COMMIT_LANGUAGES: readonly CommitLanguage[] = [
+  'auto',
+  'en',
+  'zh',
+  'zh-Hant',
+  'ko',
+  'ja',
+  'es',
+  'fr',
+  'pt',
+  'ru',
+  'tr',
+  'de',
+  'vi'
+]
+
+const LANGUAGE_INSTRUCTIONS: Record<Exclude<CommitLanguage, 'auto'>, string> = {
+  en: 'Write the commit message in clear, natural English.',
+  zh: 'Write the commit message in clear, natural Simplified Chinese (中文（简体）).',
+  'zh-Hant': 'Write the commit message in clear, natural Traditional Chinese as used in Taiwan (繁體中文（台灣）).',
+  ko: 'Write the commit message in clear, natural Korean (한국어).',
+  ja: 'Write the commit message in clear, natural Japanese (日本語).',
+  es: 'Write the commit message in clear, natural Spanish (Español).',
+  fr: 'Write the commit message in clear, natural French (Français).',
+  pt: 'Write the commit message in clear, natural Brazilian Portuguese (Português do Brasil).',
+  ru: 'Write the commit message in clear, natural Russian (Русский).',
+  tr: 'Write the commit message in clear, natural Turkish (Türkçe).',
+  de: 'Write the commit message in clear, natural German (Deutsch).',
+  vi: 'Write the commit message in clear, natural Vietnamese with full diacritics (Tiếng Việt có dấu đầy đủ).'
+}
+
+export function resolveEffectiveLanguage(
+  language: CommitLanguage,
+  clientLocale?: string
+): { code: string; instruction: string } {
+  if (language !== 'auto') {
+    return {
+      code: language,
+      instruction: LANGUAGE_INSTRUCTIONS[language] ?? LANGUAGE_INSTRUCTIONS.en
+    }
+  }
+
+  const raw = (clientLocale || '').trim()
+  if (!raw) {
+    return { code: 'en', instruction: LANGUAGE_INSTRUCTIONS.en }
+  }
+  const lower = raw.toLowerCase()
+  if (lower.startsWith('zh-hant') || lower === 'zh-tw' || lower === 'zh-hk' || lower === 'zh-mo') {
+    return { code: 'zh-Hant', instruction: LANGUAGE_INSTRUCTIONS['zh-Hant'] }
+  }
+  const base = lower.split('-')[0] as Exclude<CommitLanguage, 'auto'>
+  if (base in LANGUAGE_INSTRUCTIONS) {
+    return { code: base, instruction: LANGUAGE_INSTRUCTIONS[base] }
+  }
+  return {
+    code: raw,
+    instruction: `Write the commit message in clear, natural language matching BCP-47 locale "${raw}".`
+  }
+}
+
 export function buildCommitPrompt(params: {
   context: CommitDiffContext
   language: CommitLanguage
+  clientLocale?: string
   style: CommitStyle
   extraPrompt?: string
 }): string {
-  const { context, language, style, extraPrompt } = params
-  const langInstruction =
-    language === 'vi'
-      ? 'Viết nội dung commit bằng tiếng Việt có dấu đầy đủ, tự nhiên, rõ ràng.'
-      : 'Write the commit message in clear, natural English.'
+  const { context, language, clientLocale, style, extraPrompt } = params
+  const resolvedLang = resolveEffectiveLanguage(language, clientLocale)
+  const langInstruction = resolvedLang.instruction
 
   let styleInstruction = ''
   if (style === 'conventional') {
     styleInstruction =
-      language === 'vi'
-        ? 'Dùng định dạng Conventional Commits: `<type>(<scope>): <mô tả ngắn>` (type thuộc feat, fix, refactor, docs, style, test, chore, perf, build, ci). Nếu có nhiều thay đổi quan trọng, thêm 1 dòng trống rồi liệt kê tối đa 3 gạch đầu dòng ngắn gọn.'
-        : 'Use Conventional Commits format: `<type>(<scope>): <short summary>` (type in feat, fix, refactor, docs, style, test, chore, perf, build, ci). If there are multiple notable changes, add a blank line followed by up to 3 concise bullet points.'
+      'Use Conventional Commits format: `<type>(<scope>): <short summary>` (keep type in English: feat, fix, refactor, docs, style, test, chore, perf, build, ci; write the summary and optional body in the requested language). If there are multiple notable changes, add a blank line followed by up to 3 concise bullet points.'
   } else if (style === 'concise') {
     styleInstruction =
-      language === 'vi'
-        ? 'Chỉ viết đúng 1 dòng tiêu đề ngắn gọn (tối đa 72 ký tự), tóm tắt đúng trọng tâm thay đổi.'
-        : 'Output a single concise subject line (max 72 characters) summarizing the core change.'
+      'Output a single concise subject line (max 72 characters) summarizing the core change in the requested language.'
   } else {
     styleInstruction =
-      language === 'vi'
-        ? 'Viết 1 dòng tiêu đề tóm tắt (tối đa 72 ký tự), sau đó 1 dòng trống và 2 đến 5 gạch đầu dòng giải thích các thay đổi chính.'
-        : 'Write a 1-line summary (max 72 characters), followed by a blank line and 2 to 5 bullet points describing the key changes.'
+      'Write a 1-line summary (max 72 characters), followed by a blank line and 2 to 5 bullet points describing the key changes in the requested language.'
   }
 
   const recentBlock =
@@ -382,6 +435,7 @@ export async function generateCommitMessage(params: {
   model: string
   context: CommitDiffContext
   language: CommitLanguage
+  clientLocale?: string
   style: CommitStyle
   extraPrompt?: string
   cwd: string
@@ -422,6 +476,7 @@ export async function generateCommitMessage(params: {
   const prompt = buildCommitPrompt({
     context: params.context,
     language: params.language,
+    clientLocale: params.clientLocale,
     style: params.style,
     extraPrompt: params.extraPrompt
   })

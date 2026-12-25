@@ -1,10 +1,10 @@
+import { resolveUiLanguage, t } from './i18n.js'
 import {
   buildFileTree,
   createSvgIcon,
   filterBranches,
   filterRepos,
   providerLabel,
-  repoStateLabel,
   splitFilePath
 } from './tree.js'
 
@@ -49,18 +49,30 @@ const el = {
   toastBar: document.getElementById('toast-bar'),
   repoList: document.getElementById('repo-list'),
   pinModal: document.getElementById('pin-modal'),
+  pinModalTitle: document.getElementById('pin-modal-title'),
   pinModalClose: document.getElementById('pin-modal-close'),
+  pinPathLabel: document.getElementById('pin-path-label'),
   pinPathInput: document.getElementById('pin-path-input'),
+  pinPathHint: document.getElementById('pin-path-hint'),
   pinError: document.getElementById('pin-error'),
   pinCancel: document.getElementById('pin-cancel'),
   pinSubmit: document.getElementById('pin-submit'),
   aiModal: document.getElementById('ai-modal'),
+  aiModalTitle: document.getElementById('ai-modal-title'),
   aiModalClose: document.getElementById('ai-modal-close'),
+  aiUiLangLabel: document.getElementById('ai-ui-lang-label'),
+  aiUiLangSelect: document.getElementById('ai-ui-lang-select'),
+  aiAgentLabel: document.getElementById('ai-agent-label'),
   aiAgentSelect: document.getElementById('ai-agent-select'),
+  aiModelPresetLabel: document.getElementById('ai-model-preset-label'),
   aiModelPreset: document.getElementById('ai-model-preset'),
+  aiModelInputLabel: document.getElementById('ai-model-input-label'),
   aiModelInput: document.getElementById('ai-model-input'),
+  aiLangLabel: document.getElementById('ai-lang-label'),
   aiLangSelect: document.getElementById('ai-lang-select'),
+  aiStyleLabel: document.getElementById('ai-style-label'),
   aiStyleSelect: document.getElementById('ai-style-select'),
+  aiExtraLabel: document.getElementById('ai-extra-label'),
   aiExtraInput: document.getElementById('ai-extra-input'),
   aiError: document.getElementById('ai-error'),
   aiRefreshModels: document.getElementById('ai-refresh-models'),
@@ -71,6 +83,97 @@ const el = {
   diffSubtitle: document.getElementById('diff-subtitle'),
   diffActions: document.getElementById('diff-actions'),
   diffContent: document.getElementById('diff-content')
+}
+
+function getUiLanguageSetting() {
+  return state.aiInfo?.config?.uiLanguage || state.workspaceState?.settings?.uiLanguage || 'auto'
+}
+
+function currentLang() {
+  const orcaLocale = typeof orca !== 'undefined' && orca.locale ? orca.locale : navigator.language || 'en'
+  return resolveUiLanguage(getUiLanguageSetting(), orcaLocale)
+}
+
+function getEffectiveCommitLocale() {
+  const uiSetting = getUiLanguageSetting()
+  if (uiSetting && uiSetting !== 'auto') return uiSetting
+  return typeof orca !== 'undefined' && orca.locale ? orca.locale : navigator.language || 'en'
+}
+
+function tr(key, vars) {
+  return t(currentLang(), key, vars)
+}
+
+function localizedRepoState(opState) {
+  switch (opState) {
+    case 'merging':
+      return tr('stateMerging')
+    case 'rebasing':
+      return tr('stateRebasing')
+    case 'cherry-picking':
+      return tr('stateCherryPick')
+    case 'reverting':
+      return tr('stateReverting')
+    default:
+      return ''
+  }
+}
+
+function applyStaticTranslations() {
+  const lang = currentLang()
+  document.documentElement.lang = lang
+
+  el.btnRefresh.title = tr('tipRefreshAll')
+  el.btnRefresh.setAttribute('aria-label', tr('tipRefreshAll'))
+  el.btnFetchAll.title = tr('tipFetchAll')
+  el.btnFetchAll.setAttribute('aria-label', tr('tipFetchAll'))
+  el.btnAiConfig.title = tr('tipSettings')
+  el.btnAiConfig.setAttribute('aria-label', tr('tipSettings'))
+  el.btnPinRepo.title = tr('tipPinRepo')
+  el.btnPinRepo.setAttribute('aria-label', tr('tipPinRepo'))
+
+  el.searchInput.placeholder = tr('filterPlaceholder')
+  const allChip = el.providerTabs.querySelector('[data-provider="all"]')
+  const otherChip = el.providerTabs.querySelector('[data-provider="git"]')
+  if (allChip) allChip.textContent = tr('filterAll')
+  if (otherChip) otherChip.textContent = tr('filterOther')
+
+  el.confirmOk.textContent = tr('confirm')
+  el.confirmCancel.textContent = tr('cancel')
+
+  el.pinModalTitle.textContent = tr('pinModalTitle')
+  el.pinModalClose.title = tr('close')
+  el.pinPathLabel.textContent = tr('pinPathLabel')
+  el.pinPathInput.placeholder = tr('pinPathPlaceholder')
+  el.pinPathHint.textContent = tr('pinPathHint')
+  el.pinCancel.textContent = tr('cancel')
+  el.pinSubmit.textContent = tr('pinSubmit')
+
+  el.aiModalTitle.textContent = tr('aiModalTitle')
+  el.aiModalClose.title = tr('close')
+  el.aiUiLangLabel.textContent = tr('uiLangLabel')
+  el.aiAgentLabel.textContent = tr('aiAgentLabel')
+  el.aiModelPresetLabel.textContent = tr('aiModelPresetLabel')
+  el.aiModelInputLabel.textContent = tr('aiModelInputLabel')
+  el.aiLangLabel.textContent = tr('aiCommitLangLabel')
+  el.aiStyleLabel.textContent = tr('aiStyleLabel')
+  el.aiExtraLabel.textContent = tr('aiExtraLabel')
+  el.aiExtraInput.placeholder = tr('aiExtraPlaceholder')
+  el.aiRefreshModels.textContent = tr('aiReloadList')
+  el.aiCancel.textContent = tr('cancel')
+  el.aiSave.textContent = tr('aiSave')
+
+  const uiAutoOpt = el.aiUiLangSelect.querySelector('option[value="auto"]')
+  if (uiAutoOpt) uiAutoOpt.textContent = tr('langAutoOption')
+  const commitAutoOpt = el.aiLangSelect.querySelector('option[value="auto"]')
+  if (commitAutoOpt) commitAutoOpt.textContent = tr('langAutoOption')
+
+  const styleOpts = el.aiStyleSelect.options
+  for (const opt of styleOpts) {
+    if (opt.value === 'conventional') opt.textContent = tr('styleConventional')
+    if (opt.value === 'concise') opt.textContent = tr('styleConcise')
+    if (opt.value === 'detailed') opt.textContent = tr('styleDetailed')
+  }
 }
 
 function makeEl(tag, className, text) {
@@ -181,8 +284,9 @@ async function loadWorkspaceState(forceRescan = false) {
     if (!state.uiState.viewMode) {
       state.uiState.viewMode = ws.settings.defaultViewMode || 'list'
     }
+    applyStaticTranslations()
   } catch (err) {
-    showToast(`Failed to load Git status: ${err?.message || err}`, 'error', 6000)
+    showToast(tr('loadWsError', { error: err?.message || err }), 'error', 6000)
   } finally {
     state.loading = false
     render()
@@ -250,10 +354,10 @@ async function openExternalUrl(url) {
   try {
     const res = await orca.shell.openExternal(url)
     if (!res.opened && res.reason === 'consent-unavailable') {
-      showToast('Cannot open external links while the Orca window is hidden.', 'warning')
+      showToast(tr('openUrlHidden'), 'warning')
     }
   } catch (err) {
-    showToast(`Failed to open link: ${err?.message || err}`, 'error')
+    showToast(tr('openUrlError', { error: err?.message || err }), 'error')
   }
 }
 
@@ -264,26 +368,26 @@ async function openFileInOrca(repo, filePath) {
       showToast(res.message, 'warning', 5000)
     }
   } catch (err) {
-    showToast(`Failed to open file: ${err?.message || err}`, 'error')
+    showToast(tr('openFileError', { error: err?.message || err }), 'error')
   }
 }
 
 function renderDiffTable(lines, truncated, binary) {
   const wrap = makeEl('div')
   if (truncated) {
-    const notice = makeEl('div', 'toast-bar', 'Diff output was truncated for performance.')
+    const notice = makeEl('div', 'toast-bar', tr('diffTruncated'))
     wrap.appendChild(notice)
   }
   if (lines.length === 0) {
-    wrap.appendChild(makeEl('div', 'empty-state', binary ? 'Binary file.' : 'No diff to display.'))
+    wrap.appendChild(makeEl('div', 'empty-state', binary ? tr('diffBinary') : tr('diffEmpty')))
     return wrap
   }
 
   const table = makeEl('table', 'diff-table')
   const tbody = document.createElement('tbody')
   for (const line of lines) {
-    const tr = document.createElement('tr')
-    tr.className = `diff-line-${line.type}`
+    const trRow = document.createElement('tr')
+    trRow.className = `diff-line-${line.type}`
 
     const tdOld = makeEl('td', 'diff-ln', line.oldLine ?? '')
     const tdNew = makeEl('td', 'diff-ln', line.newLine ?? '')
@@ -291,8 +395,8 @@ function renderDiffTable(lines, truncated, binary) {
     const tdSign = makeEl('td', 'diff-sign', sign)
     const tdCode = makeEl('td', 'diff-code', line.text)
 
-    tr.append(tdOld, tdNew, tdSign, tdCode)
-    tbody.appendChild(tr)
+    trRow.append(tdOld, tdNew, tdSign, tdCode)
+    tbody.appendChild(trRow)
   }
   table.appendChild(tbody)
   wrap.appendChild(table)
@@ -302,18 +406,18 @@ function renderDiffTable(lines, truncated, binary) {
 async function openFileDiff(repo, file) {
   el.diffOverlay.classList.remove('hidden')
   el.diffTitle.textContent = file.path
-  el.diffSubtitle.textContent = `${repo.name} (${file.section === 'staged' ? 'Staged' : 'Working Tree'})`
+  el.diffSubtitle.textContent = `${repo.name} (${file.section === 'staged' ? tr('diffStaged') : tr('diffWorking')})`
   el.diffActions.innerHTML = ''
   el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Loading diff...'))
+  el.diffContent.appendChild(makeEl('div', 'clean-note', tr('diffLoading')))
 
   const staged = file.section === 'staged'
   const untracked = file.section === 'untracked'
 
-  const openEditorBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Open File')
+  const openEditorBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('openFile'))
   openEditorBtn.addEventListener('click', () => void openFileInOrca(repo, file.path))
 
-  const stageToggleBtn = makeEl('button', 'btn btn-xs', staged ? 'Unstage' : 'Stage')
+  const stageToggleBtn = makeEl('button', 'btn btn-xs', staged ? tr('unstage') : tr('stage'))
   stageToggleBtn.addEventListener('click', async () => {
     await runRepoAction(repo, () =>
       staged
@@ -323,7 +427,7 @@ async function openFileDiff(repo, file) {
     closeDiffOverlay()
   })
 
-  const closeBtn = makeIconBtn('close', 'Close', closeDiffOverlay)
+  const closeBtn = makeIconBtn('close', tr('close'), closeDiffOverlay)
   el.diffActions.append(openEditorBtn, stageToggleBtn, closeBtn)
 
   try {
@@ -333,12 +437,12 @@ async function openFileDiff(repo, file) {
       staged,
       untracked
     })
-    el.diffSubtitle.textContent = `${repo.name} | ${staged ? 'Staged' : 'Unstaged'} | +${diff.additions} -${diff.deletions}`
+    el.diffSubtitle.textContent = `${repo.name} | ${staged ? tr('diffStaged') : tr('diffUnstaged')} | +${diff.additions} -${diff.deletions}`
     el.diffContent.innerHTML = ''
     el.diffContent.appendChild(renderDiffTable(diff.lines, diff.truncated, diff.binary))
   } catch (err) {
     el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', `Failed to load diff: ${err?.message || err}`))
+    el.diffContent.appendChild(makeEl('div', 'error-note', tr('diffLoadError', { error: err?.message || err })))
   }
 }
 
@@ -348,14 +452,14 @@ async function openCommitDetail(repo, commit) {
   el.diffSubtitle.textContent = `${repo.name} | ${commit.author} | ${commit.relativeDate}`
   el.diffActions.innerHTML = ''
   el.diffContent.innerHTML = ''
-  el.diffContent.appendChild(makeEl('div', 'clean-note', 'Loading commit details...'))
+  el.diffContent.appendChild(makeEl('div', 'clean-note', tr('commitLoading')))
 
   if (commit.webUrl) {
-    const webBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Open on Web')
+    const webBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('openOnWeb'))
     webBtn.addEventListener('click', () => void openExternalUrl(commit.webUrl))
     el.diffActions.appendChild(webBtn)
   }
-  el.diffActions.appendChild(makeIconBtn('close', 'Close', closeDiffOverlay))
+  el.diffActions.appendChild(makeIconBtn('close', tr('close'), closeDiffOverlay))
 
   try {
     const detail = await orca.plugin.request('scm.commits.detail', {
@@ -377,7 +481,7 @@ async function openCommitDetail(repo, commit) {
     el.diffContent.appendChild(renderDiffTable(detail.diffLines, detail.truncated, false))
   } catch (err) {
     el.diffContent.innerHTML = ''
-    el.diffContent.appendChild(makeEl('div', 'error-note', `Failed to load commit: ${err?.message || err}`))
+    el.diffContent.appendChild(makeEl('div', 'error-note', tr('commitLoadError', { error: err?.message || err })))
   }
 }
 
@@ -388,7 +492,7 @@ function closeDiffOverlay() {
 function renderTopbar() {
   const ws = state.workspaceState
   if (!ws) {
-    el.workspaceTitle.textContent = state.loading ? 'Scanning Git repositories...' : 'Multi SCM'
+    el.workspaceTitle.textContent = state.loading ? tr('scanningRepos') : 'Multi SCM'
     el.workspaceSummary.textContent = '...'
     return
   }
@@ -396,22 +500,19 @@ function renderTopbar() {
   el.workspaceTitle.textContent = ws.workspace.displayName || 'Workspace'
   el.workspaceTitle.title = ws.workspace.path || ''
   const repoCount = ws.repos.length
-  const repoWord = repoCount === 1 ? 'repo' : 'repos'
+  const repoWord = repoCount === 1 ? tr('repoSingular') : tr('repoPlural')
   const changeCount = ws.totalChanges
   el.workspaceSummary.textContent =
-    changeCount > 0 ? `${repoCount} ${repoWord} | ${changeCount} changes` : `${repoCount} ${repoWord} | clean`
+    changeCount > 0
+      ? tr('summaryChanges', { repos: repoCount, repoWord, changes: changeCount })
+      : tr('summaryClean', { repos: repoCount, repoWord })
 
   el.btnViewMode.innerHTML = createSvgIcon(state.uiState.viewMode === 'tree' ? 'tree' : 'list')
   el.btnViewMode.classList.toggle('active', state.uiState.viewMode === 'tree')
-  el.btnViewMode.title =
-    state.uiState.viewMode === 'tree'
-      ? 'Viewing as Folder Tree (click to switch to Flat List)'
-      : 'Viewing as Flat List (click to switch to Folder Tree)'
+  el.btnViewMode.title = state.uiState.viewMode === 'tree' ? tr('tipViewTree') : tr('tipViewList')
 
   el.btnOnlyChanged.classList.toggle('active', Boolean(state.uiState.onlyChanged))
-  el.btnOnlyChanged.title = state.uiState.onlyChanged
-    ? 'Showing only repositories with changes (click to show all)'
-    : 'Show only repositories with changes'
+  el.btnOnlyChanged.title = state.uiState.onlyChanged ? tr('tipOnlyChangedOn') : tr('tipOnlyChangedOff')
 
   const chips = el.providerTabs.querySelectorAll('.filter-chip')
   for (const chip of chips) {
@@ -436,11 +537,11 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
   }
 
   const actions = makeEl('div', 'file-actions')
-  actions.appendChild(makeIconBtn('file', 'Open file in Orca Editor', () => openFileInOrca(repo, file.path)))
+  actions.appendChild(makeIconBtn('file', tr('tipOpenFile'), () => openFileInOrca(repo, file.path)))
 
   if (file.section === 'staged') {
     actions.appendChild(
-      makeIconBtn('minus', 'Unstage file', () =>
+      makeIconBtn('minus', tr('tipUnstage'), () =>
         runRepoAction(repo, () => orca.plugin.request('scm.unstage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
@@ -448,11 +549,11 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
     )
   } else {
     actions.appendChild(
-      makeIconBtn('undo', file.section === 'untracked' ? 'Delete untracked file' : 'Discard changes', () => {
+      makeIconBtn('undo', file.section === 'untracked' ? tr('tipDeleteUntracked') : tr('tipDiscard'), () => {
         const prompt =
           file.section === 'untracked'
-            ? `Permanently delete untracked file "${file.path}" in ${repo.name}?`
-            : `Discard all unstaged changes in "${file.path}" (${repo.name})?`
+            ? tr('confirmDeleteUntracked', { file: file.path, repo: repo.name })
+            : tr('confirmDiscardFile', { file: file.path, repo: repo.name })
         askConfirm(prompt, () =>
           runRepoAction(repo, () =>
             orca.plugin.request('scm.discard', {
@@ -464,7 +565,7 @@ function renderFileRow(repo, file, indentLevel = 0, showDir = true) {
       })
     )
     actions.appendChild(
-      makeIconBtn('plus', 'Stage file', () =>
+      makeIconBtn('plus', tr('tipStage'), () =>
         runRepoAction(repo, () => orca.plugin.request('scm.stage', { repoPath: repo.path, paths: [file.path] }), {
           silent: true
         })
@@ -520,13 +621,7 @@ function renderFileSection(repo, title, files, sectionActions) {
     }
   }
   if (files.length > limit) {
-    filesWrap.appendChild(
-      makeEl(
-        'div',
-        'clean-note',
-        `Showing ${limit} of ${files.length} files. Use the search bar above to narrow results.`
-      )
-    )
+    filesWrap.appendChild(makeEl('div', 'clean-note', tr('filesTruncated', { limit, total: files.length })))
   }
   block.appendChild(filesWrap)
   return block
@@ -537,7 +632,7 @@ function renderChangesTab(repo) {
   const isBusy = state.busyRepos.has(repo.id)
 
   if (repo.error) {
-    panel.appendChild(makeEl('div', 'error-note', `Failed to read repository: ${repo.error}`))
+    panel.appendChild(makeEl('div', 'error-note', tr('repoReadError', { error: repo.error })))
     return panel
   }
 
@@ -550,17 +645,17 @@ function renderChangesTab(repo) {
   const suggestBtn = makeEl('button', 'btn btn-ghost btn-xs')
   suggestBtn.type = 'button'
   suggestBtn.disabled = isBusy || isSuggesting || repo.totalChanges === 0
-  suggestBtn.title = `Generate commit message with AI (${aiSummary})`
-  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? 'Generating...' : 'AI Suggest'}</span>`
+  suggestBtn.title = tr('aiSuggestTip', { summary: aiSummary })
+  suggestBtn.innerHTML = `${createSvgIcon('sparkle')}<span>${isSuggesting ? tr('aiGenerating') : tr('aiSuggest')}</span>`
   suggestBtn.addEventListener('click', () => void suggestCommitForRepo(repo))
 
-  const aiSettingsBtn = makeIconBtn('settings', `Configure Agent and Model (${aiSummary})`, () => openAiModal())
+  const aiSettingsBtn = makeIconBtn('settings', tr('aiConfigTip', { summary: aiSummary }), () => openAiModal())
   aiLeft.append(suggestBtn, aiSettingsBtn)
   aiRow.append(aiLeft, makeEl('span', 'ai-badge-text mono', aiSummary))
 
   const textarea = document.createElement('textarea')
   textarea.className = 'commit-input'
-  textarea.placeholder = `Commit message for ${repo.name} (Ctrl+Enter to commit)...`
+  textarea.placeholder = tr('commitPlaceholder', { name: repo.name })
   textarea.value = state.uiState.drafts[repo.id] || ''
   textarea.disabled = isBusy || isSuggesting
   textarea.addEventListener('input', () => {
@@ -572,7 +667,7 @@ function renderChangesTab(repo) {
   const doCommit = async (pushAfter) => {
     const msg = (state.uiState.drafts[repo.id] || '').trim()
     if (!msg) {
-      showToast(`${repo.name}: Please enter a commit message.`, 'warning')
+      showToast(tr('commitEmptyWarn', { repo: repo.name }), 'warning')
       textarea.focus()
       return
     }
@@ -610,15 +705,15 @@ function renderChangesTab(repo) {
   amendInput.addEventListener('change', () => {
     state.amendByRepo.set(repo.id, amendInput.checked)
   })
-  amendLabel.append(amendInput, document.createTextNode('Amend'))
+  amendLabel.append(amendInput, document.createTextNode(tr('amend')))
 
   const btnGroup = makeEl('div', 'commit-buttons')
-  const commitBtn = makeEl('button', 'btn btn-primary btn-xs', 'Commit')
+  const commitBtn = makeEl('button', 'btn btn-primary btn-xs', tr('commit'))
   commitBtn.type = 'button'
   commitBtn.disabled = isBusy || (repo.totalChanges === 0 && !amendChecked)
   commitBtn.addEventListener('click', () => void doCommit(false))
 
-  const commitPushBtn = makeEl('button', 'btn btn-xs', 'Commit & Push')
+  const commitPushBtn = makeEl('button', 'btn btn-xs', tr('commitPush'))
   commitPushBtn.type = 'button'
   commitPushBtn.disabled = isBusy || (repo.totalChanges === 0 && !amendChecked)
   commitPushBtn.addEventListener('click', () => void doCommit(true))
@@ -629,24 +724,24 @@ function renderChangesTab(repo) {
   panel.appendChild(commitBox)
 
   if (repo.totalChanges === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'No uncommitted changes in this repository.'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('noChanges')))
     return panel
   }
 
-  const conflictSection = renderFileSection(repo, 'Merge Conflicts', repo.conflicts, [])
+  const conflictSection = renderFileSection(repo, tr('sectionConflicts'), repo.conflicts, [])
   if (conflictSection) panel.appendChild(conflictSection)
 
-  const stagedSection = renderFileSection(repo, 'Staged Changes', repo.staged, [
-    makeIconBtn('minus', 'Unstage all changes', () =>
+  const stagedSection = renderFileSection(repo, tr('sectionStaged'), repo.staged, [
+    makeIconBtn('minus', tr('tipUnstageAll'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.unstageAll', { repoPath: repo.path }))
     )
   ])
   if (stagedSection) panel.appendChild(stagedSection)
 
   const workingFiles = [...repo.unstaged, ...repo.untracked]
-  const changesSection = renderFileSection(repo, 'Changes', workingFiles, [
-    makeIconBtn('undo', 'Discard all unstaged changes', () => {
-      askConfirm(`Discard all ${workingFiles.length} unstaged file(s) in ${repo.name}?`, () =>
+  const changesSection = renderFileSection(repo, tr('sectionChanges'), workingFiles, [
+    makeIconBtn('undo', tr('tipDiscardAll'), () => {
+      askConfirm(tr('confirmDiscardAll', { count: workingFiles.length, repo: repo.name }), () =>
         runRepoAction(repo, () =>
           orca.plugin.request('scm.discard', {
             repoPath: repo.path,
@@ -655,7 +750,7 @@ function renderChangesTab(repo) {
         )
       )
     }),
-    makeIconBtn('plus', 'Stage all changes', () =>
+    makeIconBtn('plus', tr('tipStageAll'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.stageAll', { repoPath: repo.path }))
     )
   ])
@@ -672,8 +767,8 @@ function renderBranchesTab(repo) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'text-input'
-  input.placeholder = 'New branch name (e.g., feat/login)...'
-  const createBtn = makeEl('button', 'btn btn-primary btn-xs', 'Create')
+  input.placeholder = tr('branchNewPlaceholder')
+  const createBtn = makeEl('button', 'btn btn-primary btn-xs', tr('branchCreate'))
   createBtn.type = 'button'
   const submitCreate = () => {
     const name = input.value.trim()
@@ -696,7 +791,7 @@ function renderBranchesTab(repo) {
     const mrBtn = makeEl(
       'button',
       'btn btn-ghost btn-xs',
-      repo.primaryProvider === 'gitlab' ? 'Create Merge Request on GitLab' : 'Create Pull Request on Web'
+      repo.primaryProvider === 'gitlab' ? tr('branchCreateMr') : tr('branchCreatePr')
     )
     mrBtn.type = 'button'
     mrBtn.addEventListener('click', () => void openExternalUrl(repo.newMrUrl))
@@ -706,17 +801,17 @@ function renderBranchesTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.branches)
   const errText = data.errorTabs?.branches
   if (errText) {
-    panel.appendChild(makeEl('div', 'error-note', `Failed to load branches: ${errText}`))
+    panel.appendChild(makeEl('div', 'error-note', tr('branchLoadError', { error: errText })))
   }
 
   if (isLoading && !data.branches) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Loading branches...'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('branchLoading')))
     return panel
   }
 
   const branches = data.branches || []
   if (branches.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'No branches found.'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('branchEmpty')))
     return panel
   }
 
@@ -724,8 +819,8 @@ function renderBranchesTab(repo) {
   const searchInput = document.createElement('input')
   searchInput.type = 'search'
   searchInput.className = 'search-input'
-  searchInput.placeholder = `Search ${branches.length} branches (name, remote, commit)...`
-  searchInput.setAttribute('aria-label', 'Search branches')
+  searchInput.placeholder = tr('branchSearchPlaceholder', { count: branches.length })
+  searchInput.setAttribute('aria-label', tr('tabBranches'))
   searchInput.value = state.branchSearchByRepo.get(repo.id) || ''
   const countPill = makeEl('span', 'pill pill-muted branch-count-pill')
   searchWrap.append(searchInput, countPill)
@@ -740,14 +835,14 @@ function renderBranchesTab(repo) {
       : `${branches.length}`
 
     if (filtered.length === 0) {
-      list.appendChild(makeEl('div', 'clean-note', `No branches matching "${queryText.trim()}".`))
+      list.appendChild(makeEl('div', 'clean-note', tr('branchNoMatch', { query: queryText.trim() })))
       return
     }
 
     for (const b of filtered) {
       const row = makeEl('div', 'sub-row')
       const main = makeEl('div', 'sub-row-main')
-      const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? `${b.name} (current)` : b.name)
+      const title = makeEl('div', 'sub-row-title mono', b.isCurrent ? tr('branchCurrent', { name: b.name }) : b.name)
       const metaParts = [b.commitHash, b.commitDate, b.commitSubject].filter(Boolean)
       const meta = makeEl('div', 'sub-row-meta', metaParts.join(' | '))
       main.append(title, meta)
@@ -757,7 +852,7 @@ function renderBranchesTab(repo) {
         actions.appendChild(makeEl('span', 'pill pill-muted', b.remoteName || 'remote'))
       }
       if (!b.isCurrent) {
-        const swBtn = makeEl('button', 'btn btn-xs', 'Switch')
+        const swBtn = makeEl('button', 'btn btn-xs', tr('branchSwitch'))
         swBtn.type = 'button'
         swBtn.addEventListener('click', () =>
           void runRepoAction(
@@ -770,8 +865,8 @@ function renderBranchesTab(repo) {
 
         if (!b.isRemote) {
           actions.appendChild(
-            makeIconBtn('trash', `Delete branch ${b.name}`, () => {
-              askConfirm(`Delete local branch "${b.name}" in ${repo.name}?`, () =>
+            makeIconBtn('trash', tr('branchDeleteTip', { name: b.name }), () => {
+              askConfirm(tr('confirmDeleteBranch', { name: b.name, repo: repo.name }), () =>
                 runRepoAction(
                   repo,
                   () => orca.plugin.request('scm.branches.delete', { repoPath: repo.path, name: b.name, force: false }),
@@ -813,8 +908,8 @@ function renderStashesTab(repo) {
   const input = document.createElement('input')
   input.type = 'text'
   input.className = 'text-input'
-  input.placeholder = 'Stash message (optional)...'
-  const saveBtn = makeEl('button', 'btn btn-primary btn-xs', 'Save Stash')
+  input.placeholder = tr('stashPlaceholder')
+  const saveBtn = makeEl('button', 'btn btn-primary btn-xs', tr('stashSave'))
   saveBtn.type = 'button'
   saveBtn.addEventListener('click', () => {
     void runRepoAction(
@@ -835,17 +930,17 @@ function renderStashesTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.stashes)
   const errText = data.errorTabs?.stashes
   if (errText) {
-    panel.appendChild(makeEl('div', 'error-note', `Failed to load stashes: ${errText}`))
+    panel.appendChild(makeEl('div', 'error-note', tr('stashLoadError', { error: errText })))
   }
 
   if (isLoading && !data.stashes) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Loading stashes...'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('stashLoading')))
     return panel
   }
 
   const stashes = data.stashes || []
   if (stashes.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'No stashes in this repository.'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('stashEmpty')))
     return panel
   }
 
@@ -858,7 +953,7 @@ function renderStashesTab(repo) {
       makeEl('div', 'sub-row-meta mono', `${s.ref} | ${s.relativeDate}`)
     )
     const actions = makeEl('div', 'sub-row-actions')
-    const popBtn = makeEl('button', 'btn btn-xs', 'Pop')
+    const popBtn = makeEl('button', 'btn btn-xs', tr('stashPop'))
     popBtn.type = 'button'
     popBtn.addEventListener('click', () =>
       void runRepoAction(
@@ -867,7 +962,7 @@ function renderStashesTab(repo) {
         { reloadTab: true }
       )
     )
-    const applyBtn = makeEl('button', 'btn btn-ghost btn-xs', 'Apply')
+    const applyBtn = makeEl('button', 'btn btn-ghost btn-xs', tr('stashApply'))
     applyBtn.type = 'button'
     applyBtn.addEventListener('click', () =>
       void runRepoAction(
@@ -879,8 +974,8 @@ function renderStashesTab(repo) {
     actions.append(
       popBtn,
       applyBtn,
-      makeIconBtn('trash', `Drop ${s.ref}`, () => {
-        askConfirm(`Permanently drop ${s.ref} in ${repo.name}?`, () =>
+      makeIconBtn('trash', tr('stashDropTip', { ref: s.ref }), () => {
+        askConfirm(tr('confirmDropStash', { ref: s.ref, repo: repo.name }), () =>
           runRepoAction(
             repo,
             () => orca.plugin.request('scm.stashes.drop', { repoPath: repo.path, ref: s.ref }),
@@ -903,17 +998,17 @@ function renderCommitsTab(repo) {
   const isLoading = Boolean(data.loadingTabs?.commits)
   const errText = data.errorTabs?.commits
   if (errText) {
-    panel.appendChild(makeEl('div', 'error-note', `Failed to load commit history: ${errText}`))
+    panel.appendChild(makeEl('div', 'error-note', tr('historyLoadError', { error: errText })))
   }
 
   if (isLoading && !data.commits) {
-    panel.appendChild(makeEl('div', 'clean-note', 'Loading commit history...'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('historyLoading')))
     return panel
   }
 
   const commits = data.commits || []
   if (commits.length === 0) {
-    panel.appendChild(makeEl('div', 'clean-note', 'No commits in this repository yet.'))
+    panel.appendChild(makeEl('div', 'clean-note', tr('historyEmpty')))
     return panel
   }
 
@@ -933,7 +1028,7 @@ function renderCommitsTab(repo) {
       actions.appendChild(makeEl('span', 'pill pill-muted mono', c.refs[0]))
     }
     if (c.webUrl) {
-      actions.appendChild(makeIconBtn('external', 'Open commit in browser', () => openExternalUrl(c.webUrl)))
+      actions.appendChild(makeIconBtn('external', tr('openCommitWeb'), () => openExternalUrl(c.webUrl)))
     }
     row.append(main, actions)
     list.appendChild(row)
@@ -974,7 +1069,7 @@ function renderRepoCard(repo) {
   topRow.appendChild(toggleBtn)
 
   if (repo.conflicts.length > 0) {
-    topRow.appendChild(makeEl('span', 'pill pill-danger', `${repo.conflicts.length} conflicts`))
+    topRow.appendChild(makeEl('span', 'pill pill-danger', tr('conflictsPill', { count: repo.conflicts.length })))
   }
   if (repo.totalChanges > 0) {
     topRow.appendChild(makeEl('span', 'pill pill-muted', String(repo.totalChanges)))
@@ -992,13 +1087,13 @@ function renderRepoCard(repo) {
   }
 
   if (repo.pinned) {
-    badges.appendChild(makeEl('span', 'pill pill-muted', 'Pinned'))
+    badges.appendChild(makeEl('span', 'pill pill-muted', tr('pinnedBadge')))
   }
 
   const branchBtn = document.createElement('button')
   branchBtn.type = 'button'
   branchBtn.className = 'branch-pill'
-  branchBtn.title = repo.upstream ? `Branch ${repo.branch} -> ${repo.upstream}` : `Branch ${repo.branch}`
+  branchBtn.title = repo.upstream ? `${repo.branch} -> ${repo.upstream}` : repo.branch
   branchBtn.innerHTML = createSvgIcon('branch')
   branchBtn.appendChild(makeEl('span', '', repo.branch))
   branchBtn.addEventListener('click', (e) => {
@@ -1011,58 +1106,63 @@ function renderRepoCard(repo) {
   badges.appendChild(branchBtn)
 
   if (repo.ahead > 0 || repo.behind > 0) {
-    const abText = [repo.behind > 0 ? `Pull ${repo.behind}` : '', repo.ahead > 0 ? `Push ${repo.ahead}` : '']
+    const abText = [
+      repo.behind > 0 ? tr('pullCount', { count: repo.behind }) : '',
+      repo.ahead > 0 ? tr('pushCount', { count: repo.ahead }) : ''
+    ]
       .filter(Boolean)
       .join(' / ')
     badges.appendChild(makeEl('span', 'ab-pill', abText))
   }
 
-  const opLabel = repoStateLabel(repo.state)
+  const opLabel = localizedRepoState(repo.state)
   if (opLabel) {
     badges.appendChild(makeEl('span', 'pill pill-warning', opLabel))
   }
 
   const actions = makeEl('div', 'repo-actions')
   actions.appendChild(
-    makeIconBtn('refresh', 'Refresh this repository', () =>
+    makeIconBtn('refresh', tr('tipRefreshRepo'), () =>
       runRepoAction(
         repo,
-        async () => ({ ok: true, message: 'Refreshed.', repo: await orca.plugin.request('scm.refreshRepo', { repoPath: repo.path }) }),
+        async () => ({ ok: true, message: '', repo: await orca.plugin.request('scm.refreshRepo', { repoPath: repo.path }) }),
         { silent: true, reloadTab: activeTab !== 'changes' }
       )
     )
   )
   actions.appendChild(
-    makeIconBtn('fetch', 'Fetch all remotes', () =>
+    makeIconBtn('fetch', tr('tipFetchRepo'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.fetch', { repoPath: repo.path }))
     )
   )
   actions.appendChild(
-    makeIconBtn('pull', 'Pull from remote', () =>
+    makeIconBtn('pull', tr('tipPullRepo'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.pull', { repoPath: repo.path }))
     )
   )
   actions.appendChild(
-    makeIconBtn('push', repo.upstream ? 'Push to remote' : 'Push and set upstream', () =>
+    makeIconBtn('push', repo.upstream ? tr('tipPushRepo') : tr('tipPushUpstream'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.push', { repoPath: repo.path, setUpstream: !repo.upstream }))
     )
   )
   actions.appendChild(
-    makeIconBtn('sync', 'Sync (Pull then Push)', () =>
+    makeIconBtn('sync', tr('tipSyncRepo'), () =>
       runRepoAction(repo, () => orca.plugin.request('scm.sync', { repoPath: repo.path }))
     )
   )
   if (repo.webUrl) {
     actions.appendChild(
-      makeIconBtn('external', `Open repository on ${providerLabel(repo.primaryProvider)}`, () => openExternalUrl(repo.webUrl))
+      makeIconBtn('external', tr('tipOpenWeb', { provider: providerLabel(repo.primaryProvider) }), () =>
+        openExternalUrl(repo.webUrl)
+      )
     )
   }
   if (repo.pinned) {
     actions.appendChild(
-      makeIconBtn('close', 'Unpin this repository', async () => {
+      makeIconBtn('close', tr('tipUnpinRepo'), async () => {
         const ws = await orca.plugin.request('scm.unpinRepo', { repoPath: repo.path })
         state.workspaceState = ws
-        showToast(`Unpinned repository ${repo.name}.`, 'info')
+        showToast(tr('unpinSuccess', { name: repo.name }), 'info')
         render()
       })
     )
@@ -1079,10 +1179,10 @@ function renderRepoCard(repo) {
     const body = makeEl('div', 'repo-body')
     const tabs = makeEl('div', 'repo-tabs')
     const tabDefs = [
-      { id: 'changes', label: `Changes (${repo.totalChanges})` },
-      { id: 'branches', label: 'Branches' },
-      { id: 'stashes', label: 'Stash' },
-      { id: 'commits', label: 'History' }
+      { id: 'changes', label: tr('tabChanges', { count: repo.totalChanges }) },
+      { id: 'branches', label: tr('tabBranches') },
+      { id: 'stashes', label: tr('tabStash') },
+      { id: 'commits', label: tr('tabHistory') }
     ]
     for (const td of tabDefs) {
       const tBtn = makeEl('button', `repo-tab ${activeTab === td.id ? 'active' : ''}`.trim(), td.label)
@@ -1122,7 +1222,7 @@ function render() {
 
   if (state.loading && !state.workspaceState) {
     const empty = makeEl('div', 'empty-state')
-    empty.append(makeEl('h3', '', 'Scanning Git repositories...'), makeEl('p', '', 'Please wait a moment.'))
+    empty.append(makeEl('h3', '', tr('scanningRepos')), makeEl('p', '', tr('waitMoment')))
     el.repoList.appendChild(empty)
     return
   }
@@ -1131,8 +1231,8 @@ function render() {
   if (!ws || !ws.workspace.isLocal) {
     const empty = makeEl('div', 'empty-state')
     empty.append(
-      makeEl('h3', '', 'Remote workspace scanning is not supported yet'),
-      makeEl('p', '', 'Multi SCM scans Git repositories in local workspaces or manually pinned local paths.')
+      makeEl('h3', '', tr('remoteUnsupportedTitle')),
+      makeEl('p', '', tr('remoteUnsupportedDesc'))
     )
     el.repoList.appendChild(empty)
     return
@@ -1149,16 +1249,10 @@ function render() {
     const empty = makeEl('div', 'empty-state')
     const hasAny = ws.repos.length > 0
     empty.append(
-      makeEl('h3', '', hasAny ? 'No matching Git repositories' : 'No Git repositories found'),
-      makeEl(
-        'p',
-        '',
-        hasAny
-          ? 'Clear the search query or turn off the changed-only filter.'
-          : 'Increase Repository Scan Depth in plugin settings or pin a local Git repository manually.'
-      )
+      makeEl('h3', '', hasAny ? tr('emptyFilteredTitle') : tr('emptyNoneTitle')),
+      makeEl('p', '', hasAny ? tr('emptyFilteredDesc') : tr('emptyNoneDesc'))
     )
-    const addBtn = makeEl('button', 'btn btn-primary btn-sm', 'Pin Git Repository')
+    const addBtn = makeEl('button', 'btn btn-primary btn-sm', tr('pinSubmit'))
     addBtn.type = 'button'
     addBtn.addEventListener('click', openPinModal)
     empty.appendChild(addBtn)
@@ -1186,7 +1280,7 @@ function closePinModal() {
 async function submitPinRepo() {
   const repoPath = el.pinPathInput.value.trim()
   if (!repoPath) {
-    el.pinError.textContent = 'Please enter a local Git repository folder path.'
+    el.pinError.textContent = tr('pinErrorEmpty')
     el.pinError.classList.remove('hidden')
     return
   }
@@ -1196,7 +1290,7 @@ async function submitPinRepo() {
     const ws = await orca.plugin.request('scm.pinRepo', { repoPath })
     state.workspaceState = ws
     closePinModal()
-    showToast('Pinned Git repository to the current workspace.', 'success')
+    showToast(tr('pinSuccess'), 'success')
     render()
   } catch (err) {
     el.pinError.textContent = err?.message || String(err)
@@ -1211,12 +1305,13 @@ function getActiveAiSummary() {
   const wsSettings = state.workspaceState?.settings
   const agent = cfg?.agent || wsSettings?.commitAgent || 'auto'
   const model = cfg?.model ?? wsSettings?.commitModel ?? ''
-  return model ? `${agent} / ${model}` : `${agent} / default`
+  return model ? `${agent} / ${model}` : `${agent} / ${tr('defaultLabel')}`
 }
 
 async function loadAiInfo(refreshModels = false) {
   try {
     state.aiInfo = await orca.plugin.request('scm.ai.info', { refreshModels }, { timeoutMs: 15000 })
+    applyStaticTranslations()
   } catch {
     // Keep existing aiInfo if unavailable
   }
@@ -1226,7 +1321,7 @@ function populateAiModelPresets(agentId, currentModel) {
   el.aiModelPreset.innerHTML = ''
   const defaultOpt = document.createElement('option')
   defaultOpt.value = ''
-  defaultOpt.textContent = 'Agent default'
+  defaultOpt.textContent = tr('aiModelDefault')
   el.aiModelPreset.appendChild(defaultOpt)
 
   const agents = state.aiInfo?.agents || []
@@ -1247,7 +1342,7 @@ function populateAiModelPresets(agentId, currentModel) {
 
   const customOpt = document.createElement('option')
   customOpt.value = '__custom__'
-  customOpt.textContent = 'Custom model name below...'
+  customOpt.textContent = tr('aiModelCustom')
   el.aiModelPreset.appendChild(customOpt)
 
   el.aiModelPreset.value = matched ? currentModel : '__custom__'
@@ -1256,30 +1351,33 @@ function populateAiModelPresets(agentId, currentModel) {
 function populateAiModalFields() {
   const info = state.aiInfo
   const cfg = info?.config || {
+    uiLanguage: state.workspaceState?.settings?.uiLanguage || 'auto',
     agent: state.workspaceState?.settings?.commitAgent || 'auto',
     model: state.workspaceState?.settings?.commitModel || '',
-    language: state.workspaceState?.settings?.commitLanguage || 'en',
+    language: state.workspaceState?.settings?.commitLanguage || 'auto',
     style: state.workspaceState?.settings?.commitStyle || 'conventional',
     extraPrompt: state.workspaceState?.settings?.commitExtraPrompt || ''
   }
 
+  el.aiUiLangSelect.value = cfg.uiLanguage || 'auto'
+
   el.aiAgentSelect.innerHTML = ''
   const autoOpt = document.createElement('option')
   autoOpt.value = 'auto'
-  autoOpt.textContent = 'Auto-detect available agent in PATH'
+  autoOpt.textContent = tr('aiAgentAuto')
   el.aiAgentSelect.appendChild(autoOpt)
 
   for (const a of info?.agents || []) {
     const opt = document.createElement('option')
     opt.value = a.id
-    opt.textContent = `${a.label} - ${a.available ? 'Ready' : 'Not installed'}`
+    opt.textContent = `${a.label} - ${a.available ? tr('aiAgentReady') : tr('aiAgentMissing')}`
     el.aiAgentSelect.appendChild(opt)
   }
 
   el.aiAgentSelect.value = cfg.agent
   el.aiModelInput.value = cfg.model || ''
   populateAiModelPresets(cfg.agent, cfg.model || '')
-  el.aiLangSelect.value = cfg.language || 'en'
+  el.aiLangSelect.value = cfg.language || 'auto'
   el.aiStyleSelect.value = cfg.style || 'conventional'
   el.aiExtraInput.value = cfg.extraPrompt || ''
 }
@@ -1290,6 +1388,7 @@ async function openAiModal() {
   if (!state.aiInfo) {
     await loadAiInfo(false)
   }
+  applyStaticTranslations()
   populateAiModalFields()
 }
 
@@ -1302,6 +1401,7 @@ async function saveAiConfig() {
   el.aiError.classList.add('hidden')
   try {
     state.aiInfo = await orca.plugin.request('scm.ai.saveConfig', {
+      uiLanguage: el.aiUiLangSelect.value,
       agent: el.aiAgentSelect.value,
       model: el.aiModelInput.value.trim(),
       language: el.aiLangSelect.value,
@@ -1309,14 +1409,16 @@ async function saveAiConfig() {
       extraPrompt: el.aiExtraInput.value
     })
     if (state.workspaceState?.settings && state.aiInfo?.config) {
+      state.workspaceState.settings.uiLanguage = state.aiInfo.config.uiLanguage
       state.workspaceState.settings.commitAgent = state.aiInfo.config.agent
       state.workspaceState.settings.commitModel = state.aiInfo.config.model
       state.workspaceState.settings.commitLanguage = state.aiInfo.config.language
       state.workspaceState.settings.commitStyle = state.aiInfo.config.style
       state.workspaceState.settings.commitExtraPrompt = state.aiInfo.config.extraPrompt
     }
+    applyStaticTranslations()
     closeAiModal()
-    showToast(`Saved AI settings: ${getActiveAiSummary()}`, 'success')
+    showToast(tr('aiSavedToast', { summary: getActiveAiSummary() }), 'success')
     render()
   } catch (err) {
     el.aiError.textContent = err?.message || String(err)
@@ -1330,18 +1432,24 @@ async function suggestCommitForRepo(repo) {
   if (state.suggestingRepos.has(repo.id)) return
   state.suggestingRepos.add(repo.id)
   render()
-  showToast(`${repo.name}: Generating commit message with ${getActiveAiSummary()}...`, 'info', 0)
+  showToast(tr('aiGeneratingToast', { repo: repo.name, summary: getActiveAiSummary() }), 'info', 0)
   try {
     const res = await orca.plugin.request(
       'scm.ai.suggestCommit',
-      { repoPath: repo.path },
+      { repoPath: repo.path, clientLocale: getEffectiveCommitLocale() },
       { timeoutMs: 110000 }
     )
     state.uiState.drafts[repo.id] = res.message
     scheduleSaveUiState()
-    const scopeText = res.scope === 'staged' ? 'staged file(s)' : 'changed file(s)'
+    const scopeText = res.scope === 'staged' ? tr('scopeStaged') : tr('scopeWorking')
     showToast(
-      `${repo.name}: Generated commit via ${res.agentUsed} (${res.modelUsed}) from ${res.fileCount} ${scopeText}.`,
+      tr('aiDoneToast', {
+        repo: repo.name,
+        agent: res.agentUsed,
+        model: res.modelUsed,
+        count: res.fileCount,
+        scope: scopeText
+      }),
       'success',
       4500
     )
@@ -1362,6 +1470,8 @@ function initStaticControls() {
   el.btnPinRepo.innerHTML = createSvgIcon('pin')
   el.pinModalClose.innerHTML = createSvgIcon('close')
   el.aiModalClose.innerHTML = createSvgIcon('close')
+
+  applyStaticTranslations()
 
   el.btnAiConfig.addEventListener('click', () => void openAiModal())
   el.aiModalClose.addEventListener('click', closeAiModal)
@@ -1389,18 +1499,22 @@ function initStaticControls() {
 
   el.btnRefresh.addEventListener('click', () => void loadWorkspaceState(true))
   el.btnFetchAll.addEventListener('click', async () => {
-    showToast('Fetching all Git repositories...', 'info', 0)
+    showToast(tr('fetchAllStart'), 'info', 0)
     try {
       const res = await orca.plugin.request('scm.fetchAll', undefined, { timeoutMs: 120000 })
       state.workspaceState = res.state
       if (res.failed.length > 0) {
-        showToast(`Fetched ${res.fetched} repo(s), failed ${res.failed.length}: ${res.failed[0]}`, 'error', 6500)
+        showToast(
+          tr('fetchAllPartial', { ok: res.fetched, failed: res.failed.length, first: res.failed[0] }),
+          'error',
+          6500
+        )
       } else {
-        showToast(`Fetched ${res.fetched} Git repositories successfully.`, 'success')
+        showToast(tr('fetchAllDone', { count: res.fetched }), 'success')
       }
       render()
     } catch (err) {
-      showToast(`Fetch all failed: ${err?.message || err}`, 'error', 6000)
+      showToast(tr('fetchAllError', { error: err?.message || err }), 'error', 6000)
     }
   })
 
@@ -1469,8 +1583,15 @@ async function bootstrap() {
 
   void loadAiInfo(false).then(() => render())
 
+  if (orca.settings?.onDidChange) {
+    orca.settings.onDidChange(() => {
+      void loadAiInfo(false).then(() => render())
+    })
+  }
+
   orca.plugin.on('scm.stateUpdated', (nextState) => {
     state.workspaceState = nextState
+    applyStaticTranslations()
     render()
   })
 

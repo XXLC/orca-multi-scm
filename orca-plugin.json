@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "multi-scm",
   "name": "Multi SCM",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "VS Code-style multi-repository Git Source Control panel for Orca (GitLab, GitHub, Bitbucket, Azure DevOps, Git) with AI commit message suggestions.",
   "license": "MIT",
   "author": {
@@ -111,6 +111,43 @@
         ]
       },
       {
+        "key": "uiLanguage",
+        "title": "Panel Display Language",
+        "description": "Display language for the Multi SCM panel (follows Orca's active UI language by default, or choose a specific language).",
+        "type": "string",
+        "default": "auto",
+        "enum": [
+          "auto",
+          "en",
+          "zh",
+          "zh-Hant",
+          "ko",
+          "ja",
+          "es",
+          "fr",
+          "pt",
+          "ru",
+          "tr",
+          "de",
+          "vi"
+        ],
+        "enumLabels": [
+          "Follow Orca UI language (auto)",
+          "English",
+          "Chinese Simplified (中文（简体）)",
+          "Chinese Traditional (繁體中文（台灣）)",
+          "Korean (한국어)",
+          "Japanese (日本語)",
+          "Spanish (Español)",
+          "French (Français)",
+          "Portuguese (Português (Brasil))",
+          "Russian (Русский)",
+          "Turkish (Türkçe)",
+          "German (Deutsch)",
+          "Vietnamese (Tiếng Việt)"
+        ]
+      },
+      {
         "key": "commitAgent",
         "title": "AI Commit Agent",
         "description": "CLI agent invoked to generate commit message suggestions from current changes.",
@@ -146,15 +183,37 @@
       {
         "key": "commitLanguage",
         "title": "Commit Message Language",
-        "description": "Language used for AI-generated commit messages.",
+        "description": "Language used for AI-generated commit messages (follows Orca's UI language by default, or choose a specific language).",
         "type": "string",
-        "default": "en",
+        "default": "auto",
         "enum": [
+          "auto",
           "en",
+          "zh",
+          "zh-Hant",
+          "ko",
+          "ja",
+          "es",
+          "fr",
+          "pt",
+          "ru",
+          "tr",
+          "de",
           "vi"
         ],
         "enumLabels": [
+          "Follow Orca UI language (auto)",
           "English",
+          "Chinese Simplified (中文（简体）)",
+          "Chinese Traditional (繁體中文（台灣）)",
+          "Korean (한국어)",
+          "Japanese (日本語)",
+          "Spanish (Español)",
+          "French (Français)",
+          "Portuguese (Português (Brasil))",
+          "Russian (Русский)",
+          "Turkish (Türkçe)",
+          "German (Deutsch)",
           "Vietnamese (Tiếng Việt)"
         ]
       },
